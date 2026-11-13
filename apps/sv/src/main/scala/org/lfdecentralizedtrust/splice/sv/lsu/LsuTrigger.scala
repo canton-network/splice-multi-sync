@@ -2,30 +2,19 @@
 
 package org.lfdecentralizedtrust.splice.sv.lsu
 
-import cats.implicits.showInterpolator
-import com.digitalasset.canton.admin.api.client.data.NodeStatus
+import cats.implicits.toTraverseOps
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.participant.admin.data.LsuForceFlag
-import com.digitalasset.canton.logging.pretty.{Pretty, PrettyPrinting}
 import com.digitalasset.canton.topology.transaction.{LsuAnnouncement, TopologyChangeOp}
 import com.digitalasset.canton.topology.PhysicalSynchronizerId
 import com.digitalasset.canton.tracing.TraceContext
 import io.opentelemetry.api.trace.Tracer
 import org.apache.pekko.stream.Materializer
-import org.lfdecentralizedtrust.splice.automation.{
-  ScheduledTaskTrigger,
-  TaskOutcome,
-  TaskSuccess,
-  TriggerContext,
-  TriggerEnabledSynchronization,
-}
-import org.lfdecentralizedtrust.splice.environment.{
-  ParticipantAdminConnection,
-  StatusAdminConnection,
-}
+import org.lfdecentralizedtrust.splice.automation.{ScheduledTaskTrigger, TriggerContext}
+import org.lfdecentralizedtrust.splice.environment.ParticipantAdminConnection
 import org.lfdecentralizedtrust.splice.environment.SynchronizerNode.LocalSynchronizerNodes
+import org.lfdecentralizedtrust.splice.lsu.LsuTransferTriggerBase
+import org.lfdecentralizedtrust.splice.lsu.LsuTransferTriggerBase.LsuTransferTask
 import org.lfdecentralizedtrust.splice.sv.LocalSynchronizerNode
-import org.lfdecentralizedtrust.splice.sv.lsu.LsuTrigger.LsuTransferTask
 import org.lfdecentralizedtrust.splice.sv.onboarding.SynchronizerNodeReconciler
 import org.lfdecentralizedtrust.splice.sv.onboarding.SynchronizerNodeReconciler.SynchronizerNodeState.OnboardedImmediately
 
@@ -43,88 +32,39 @@ class LsuTrigger(
     ec: ExecutionContext,
     mat: Materializer,
     tracer: Tracer,
-) extends ScheduledTaskTrigger[LsuTransferTask] {
-
-  private val currentSynchronizerNode = localSynchronizerNodes.current
-
-  private val exporter =
-    new LsuStateExporter(
-      dumpPath,
-      currentSynchronizerNode.sequencerAdminConnection,
-      currentSynchronizerNode.mediatorAdminConnection,
-      loggerFactory,
-    )
-
-  private val initializer =
-    new LsuNodeInitializer(
+) extends LsuTransferTriggerBase[LocalSynchronizerNode](
+      baseContext,
       localSynchronizerNodes,
       successorSynchronizerNode,
-      loggerFactory,
-      context.retryProvider,
-    )
+      dumpPath,
+    ) {
 
-  override protected lazy val context: TriggerContext =
-    baseContext.copy(triggerEnabledSync = TriggerEnabledSynchronization.Noop)
+  /** Without BFT connections the participant does not follow the upgrade on its own. */
+  override protected def additionalWorkPending(
+      now: CantonTimestamp,
+      currentPsid: PhysicalSynchronizerId,
+      announcements: Seq[LsuAnnouncement],
+  )(implicit tc: TraceContext): Future[Boolean] =
+    participantNeedsManualLsu(now, currentPsid, announcements)
 
-  protected def listReadyTasks(now: CantonTimestamp, limit: Int)(implicit
-      tc: TraceContext
-  ): Future[Seq[LsuTransferTask]] = {
+  override protected def beforeInitialize(
+      task: ScheduledTaskTrigger.ReadyTask[LsuTransferTask]
+  )(implicit tc: TraceContext): Future[Unit] =
     for {
-      physicalSynchronizerId <- currentSynchronizerNode.sequencerAdminConnection
-        .getPhysicalSynchronizerId()
-      announcements <- announcements(now, physicalSynchronizerId)
-      sequencerNotInitialized <- isNodeNotInitialized(
-        successorSynchronizerNode.sequencerAdminConnection,
-        "sequencer",
+      rulesAndState <- store.getDsoRulesWithSvNodeStates()
+      owningNodeSvName <- rulesAndState.getSvNameInDso(store.key.svParty)
+      _ <- successorSynchronizerNode.cometbftNode.traverse(
+        _.rotateGenesisGovernanceKeyForSV1(owningNodeSvName)
       )
-      mediatorNotInitialized <- isNodeNotInitialized(
-        successorSynchronizerNode.mediatorAdminConnection,
-        "mediator",
+      _ <- successorSynchronizerNode.cometbftNode.traverse(
+        _.reconcileNetworkConfig(owningNodeSvName, rulesAndState)
       )
-      participantNeedsManualLsu <- participantNeedsManualLsu(
-        now,
-        physicalSynchronizerId,
-        announcements.map(_.mapping),
-      )
-    } yield {
-      announcements
-        .filter { _ =>
-          sequencerNotInitialized || mediatorNotInitialized || participantNeedsManualLsu
-        }
-        .map(result => LsuTransferTask(result.mapping))
-    }
+    } yield ()
 
-  }
-
-  private def isNodeNotInitialized[T <: StatusAdminConnection](
-      adminConnection: T,
-      nodeName: String,
-  )(implicit
-      tc: TraceContext
-  ): Future[Boolean] = {
-    adminConnection.getStatus(tc).map {
-      case NodeStatus.Failure(msg) =>
-        logger.error(s"Failed to get successor $nodeName status: $msg")
-        false
-      case NodeStatus.NotInitialized(_, _, _) => true
-      case NodeStatus.Success(_) => false
-    }
-  }
-
-  protected def completeTask(task: ScheduledTaskTrigger.ReadyTask[LsuTransferTask])(implicit
-      tc: TraceContext
-  ): Future[TaskOutcome] = {
+  override protected def afterInitialize(
+      task: ScheduledTaskTrigger.ReadyTask[LsuTransferTask]
+  )(implicit tc: TraceContext): Future[Unit] =
     for {
-      state <- exporter.exportLSUState(
-        topologyExportTime = None
-      )
-      parameters <- initializer.initializeSynchronizer(
-        state,
-        task.work.announcement.successorSynchronizerId.tryAsPhysical,
-        task.readyAt,
-        Some(task.work.announcement.upgradeTime),
-        ignorePsidCheck = false,
-      )
       currentPsid <- currentSynchronizerNode.sequencerAdminConnection
         .getPhysicalSynchronizerId()
       participantPsid <- participantAdminConnection.getPhysicalSynchronizerId(
@@ -167,29 +107,7 @@ class LsuTrigger(
         currentPsid.logical,
         OnboardedImmediately,
       )
-    } yield {
-      TaskSuccess(
-        show"Initialized new synchronizer with parameters $parameters"
-      )
-    }
-  }
-
-  protected def isStaleTask(task: ScheduledTaskTrigger.ReadyTask[LsuTransferTask])(implicit
-      tc: TraceContext
-  ): Future[Boolean] = Future.successful(false)
-
-  private def announcements(now: CantonTimestamp, synchronizerId: PhysicalSynchronizerId)(implicit
-      tc: TraceContext
-  ) = {
-    currentSynchronizerNode.sequencerAdminConnection
-      .listLsuAnnouncements(synchronizerId.logical)
-      .map(_.filter { announcement =>
-        announcement.base.validFrom
-          .isBefore(
-            now.toInstant
-          ) && announcement.mapping.successorSynchronizerId.serial > synchronizerId.serial
-      })
-  }
+    } yield ()
 
   private def participantNeedsManualLsu(
       now: CantonTimestamp,
@@ -215,14 +133,5 @@ class LsuTrigger(
         }
       case None => Future.successful(false)
     }
-  }
-}
-
-object LsuTrigger {
-  case class LsuTransferTask(announcement: LsuAnnouncement) extends PrettyPrinting {
-
-    override def pretty: Pretty[this.type] = prettyOfClass(
-      param("announcement", _.announcement)
-    )
   }
 }

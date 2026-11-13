@@ -1,6 +1,6 @@
 // Copyright © Splice contributors
 
-package org.lfdecentralizedtrust.splice.sv.lsu
+package org.lfdecentralizedtrust.splice.lsu
 
 import cats.implicits.toBifunctorOps
 import com.digitalasset.canton.topology.{MediatorId, SequencerId}

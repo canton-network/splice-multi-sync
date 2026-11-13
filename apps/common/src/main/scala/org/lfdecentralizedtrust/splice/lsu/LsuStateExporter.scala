@@ -1,6 +1,6 @@
 // Copyright © Splice contributors
 
-package org.lfdecentralizedtrust.splice.sv.lsu
+package org.lfdecentralizedtrust.splice.lsu
 
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
