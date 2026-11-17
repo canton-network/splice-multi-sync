@@ -12,6 +12,7 @@ app_charts := \
 	splice-splitwell-app \
 	splice-splitwell-web-ui \
 	splice-sv-node \
+	splice-sync-operator \
 	splice-topology-key-monitor \
 	splice-validator \
 	splice-info
