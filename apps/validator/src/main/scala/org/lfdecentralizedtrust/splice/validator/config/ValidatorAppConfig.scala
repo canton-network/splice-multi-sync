@@ -139,12 +139,16 @@ case class ValidatorRollForwardLsuConfig(
 // Validators are responsible for establishing connections to domains and so need more information than just a `SynchronizerConfig`
 case class ValidatorExtraSynchronizerConfig(
     alias: SynchronizerAlias,
-    url: String,
-    // Set once the synchronizer has been rolled forward to new nodes, with url pointing at the node
-    // that replaces the sequencer in use. The validator then moves its participant there with a
-    // manual LSU.
+    // The synchronizer's sequencers: url for a single one, urls for several. Exactly one of the
+    // two is set.
+    url: Option[String] = None,
+    urls: Seq[String] = Seq.empty,
+    // Set once the synchronizer has been rolled forward to new nodes, with url or urls pointing at
+    // the new sequencers. The validator then moves its participant there with a manual LSU.
     rollForwardLsu: Option[ValidatorRollForwardLsuConfig] = None,
-)
+) {
+  def sequencerUrls: Seq[String] = url.toList ++ urls
+}
 
 case class ValidatorSynchronizerConfig(
     global: ValidatorDecentralizedSynchronizerConfig,

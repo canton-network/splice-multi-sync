@@ -524,9 +524,33 @@
                 "type": "string"
               },
               "url": {
-                "type": "string"
+                "type": "string",
+                "description": "The synchronizer's sequencer, if it has a single one"
+              },
+              "urls": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "The synchronizer's sequencers, if it has several"
+              },
+              "rollForwardLsu": {
+                "type": "object",
+                "properties": {
+                  "newPhysicalSynchronizerSerial": {
+                    "type": "integer"
+                  },
+                  "newPhysicalSynchronizerProtocolVersion": {
+                    "type": ["integer", "string"]
+                  }
+                }
               }
-            }
+            },
+            "oneOf": [
+              { "required": ["url"] },
+              { "required": ["urls"] }
+            ]
           }
         },
         "participantIdentitiesDumpPeriodicBackup": {

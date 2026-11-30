@@ -509,7 +509,11 @@ object ConfigTransforms {
             .focus(_.domains.global.url)
             .modify(bumpOptionalUrl(_, bump))
             .focus(_.domains.extra)
-            .modify(_.map(d => d.copy(url = bumpUrl(bump, d.url))))
+            .modify(
+              _.map(d =>
+                d.copy(url = bumpOptionalUrl(d.url, bump), urls = d.urls.map(bumpUrl(bump, _)))
+              )
+            )
         else conf
       ),
     )

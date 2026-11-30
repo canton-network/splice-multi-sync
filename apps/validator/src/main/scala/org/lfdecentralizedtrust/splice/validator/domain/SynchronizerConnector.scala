@@ -4,6 +4,7 @@
 package org.lfdecentralizedtrust.splice.validator.domain
 
 import cats.implicits.catsSyntaxApplicativeId
+import cats.syntax.traverse.*
 import com.digitalasset.nonempty.NonEmpty
 import com.digitalasset.canton.admin.api.client.data.SequencerConnectionPoolDelaysAccess.*
 import com.digitalasset.canton.admin.api.client.data.SubscriptionLivenessLimitsAccess.*
@@ -15,12 +16,13 @@ import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
 import com.digitalasset.canton.participant.synchronizer.SynchronizerConnectionConfig
 import com.digitalasset.canton.sequencing.{
   GrpcSequencerConnection,
+  SequencerConnectionPoolDelays,
   SequencerConnections,
   SubmissionRequestAmplification,
+  SubscriptionLivenessLimits,
 }
-import com.digitalasset.canton.time.Clock
+import com.digitalasset.canton.time.{Clock, NonNegativeFiniteDuration}
 import com.digitalasset.canton.topology.PhysicalSynchronizerId
-import com.digitalasset.canton.topology.transaction.GrpcConnection
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.MonadUtil
 import io.grpc.Status
@@ -152,8 +154,13 @@ class SynchronizerConnector(
 
   def ensureExtraSynchronizersRegisteredOrManualLsu()(implicit tc: TraceContext): Future[Unit] =
     MonadUtil.sequentialTraverse_(config.domains.extra) { synchronizer =>
-      val sequencerConnection = GrpcSequencerConnection
-        .create(synchronizer.url)
+      val sequencerConnections = SynchronizerConnector
+        .extraSequencerConnections(
+          synchronizer.sequencerUrls,
+          config.sequencerRequestAmplificationPatience.toInternal,
+          config.sequencerConnectionPoolDelays.toInternal,
+          config.subscriptionLivenessLimits.toInternal,
+        )
         .fold(
           error =>
             throw Status.INVALID_ARGUMENT
@@ -167,38 +174,31 @@ class SynchronizerConnector(
         case Some(rollForward) =>
           rollForwardOrRegisterExtraSynchronizer(
             synchronizer.alias,
-            sequencerConnection,
+            sequencerConnections,
             rollForward,
           )
         case None =>
-          ensureExtraSynchronizerRegistered(synchronizer.alias, sequencerConnection)
+          ensureExtraSynchronizerRegistered(synchronizer.alias, sequencerConnections)
       }
     }
 
   private def ensureExtraSynchronizerRegistered(
       alias: SynchronizerAlias,
-      sequencerConnection: GrpcSequencerConnection,
+      sequencerConnections: SequencerConnections,
   )(implicit tc: TraceContext): Future[Unit] =
-    ensureDomainRegistered(
-      buildSynchronizerConfig(
-        alias,
-        None,
-        SequencerConnections.single(sequencerConnection),
-      )
-    )
+    ensureDomainRegistered(buildSynchronizerConfig(alias, None, sequencerConnections))
 
   /** Moves the participant to the nodes an extra synchronizer was rolled forward to, with a manual
     * LSU, if it is still on an earlier serial. Otherwise registers the synchronizer.
     */
   private def rollForwardOrRegisterExtraSynchronizer(
       alias: SynchronizerAlias,
-      newSequencerConnection: GrpcSequencerConnection,
+      newSequencerConnections: SequencerConnections,
       rollForward: ValidatorRollForwardLsuConfig,
   )(implicit tc: TraceContext): Future[Unit] =
     participantAdminConnection.lookupRegisteredSynchronizer(alias).flatMap {
-      _.flatMap(registered => registered.psid.toOption.map(registered -> _)) match {
-        case Some((registered, currentPsid))
-            if currentPsid.serial < rollForward.newPhysicalSynchronizerSerial =>
+      _.flatMap(_.psid.toOption) match {
+        case Some(currentPsid) if currentPsid.serial < rollForward.newPhysicalSynchronizerSerial =>
           val successorPsid = PhysicalSynchronizerId(
             currentPsid.logical,
             rollForward.newPhysicalSynchronizerSerial,
@@ -216,35 +216,18 @@ class SynchronizerConnector(
                     )
                     .asRuntimeException()
               }
-            // The new sequencer keeps the id of the one it replaces.
-            sequencerId = registered.config.sequencerConnections.aliasToConnection.forgetNE.values
-              .flatMap(_.sequencerId)
-              .toSeq match {
-              case Seq(sequencerId) => sequencerId
-              case sequencerIds =>
-                throw Status.FAILED_PRECONDITION
-                  .withDescription(
-                    s"Expected exactly one sequencer for $alias but got $sequencerIds"
-                  )
-                  .asRuntimeException()
-            }
             _ = logger.info(
               s"Participant is on physical synchronizer id $currentPsid, initiating manual LSU to $successorPsid"
             )
+            // The configured sequencers replace the ones of the current connection.
             _ <- participantAdminConnection.performManualLsu(
               currentPsid,
               successorPsid,
               Some(upgradeTime),
-              Map(
-                sequencerId -> GrpcConnection(
-                  newSequencerConnection.endpoints,
-                  newSequencerConnection.transportSecurity,
-                  newSequencerConnection.customTrustCertificates,
-                )
-              ),
+              buildSynchronizerConfig(alias, None, newSequencerConnections),
             )
           } yield logger.info("Manual LSU completed")
-        case _ => ensureExtraSynchronizerRegistered(alias, newSequencerConnection)
+        case _ => ensureExtraSynchronizerRegistered(alias, newSequencerConnections)
       }
     }
 
@@ -408,6 +391,40 @@ class SynchronizerConnector(
 }
 
 object SynchronizerConnector {
+
+  /** The connections to the sequencers of an extra synchronizer. A single sequencer is connected to
+    * as before. Several of them get the thresholds used for the global synchronizer, and are named
+    * after their urls as aliases must be unique.
+    */
+  private[domain] def extraSequencerConnections(
+      urls: Seq[String],
+      amplificationPatience: NonNegativeFiniteDuration,
+      connectionPoolDelays: SequencerConnectionPoolDelays,
+      subscriptionLivenessLimits: SubscriptionLivenessLimits,
+  ): Either[String, SequencerConnections] =
+    urls match {
+      case Seq(url) => GrpcSequencerConnection.create(url).map(SequencerConnections.single)
+      case _ =>
+        for {
+          connections <- urls.traverse(url =>
+            SequencerAlias
+              .create(url)
+              .flatMap(alias => GrpcSequencerConnection.create(url, sequencerAlias = alias))
+          )
+          nonEmptyConnections <- NonEmpty.from(connections).toRight("no sequencer url is set")
+          sequencerConnections <- SequencerConnections.many(
+            nonEmptyConnections,
+            Thresholds.sequencerConnectionsSizeThreshold(urls.size),
+            Thresholds.sequencerConnectionsLivenessMargin(urls.size),
+            SubmissionRequestAmplification(
+              Thresholds.sequencerSubmissionRequestAmplification(urls.size),
+              amplificationPatience,
+            ),
+            connectionPoolDelays,
+            subscriptionLivenessLimits,
+          )
+        } yield sequencerConnections
+    }
 
   private[domain] def extractValidConnections(
       sequencers: Seq[DsoSequencer],

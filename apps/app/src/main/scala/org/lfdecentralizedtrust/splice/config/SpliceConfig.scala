@@ -879,7 +879,24 @@ object SpliceConfig {
       deriveReader[ValidatorRollForwardLsuConfig]
     implicit val validatorExtraSynchronizerConfigReader
         : ConfigReader[ValidatorExtraSynchronizerConfig] =
-      deriveReader[ValidatorExtraSynchronizerConfig]
+      deriveReader[ValidatorExtraSynchronizerConfig].emap { conf =>
+        for {
+          _ <- Either.cond(
+            conf.url.isDefined != conf.urls.nonEmpty,
+            (),
+            ConfigValidationFailed(
+              s"Configuration error: exactly one of `url` and `urls` must be set for extra synchronizer ${conf.alias.unwrap}."
+            ),
+          )
+          _ <- Either.cond(
+            conf.urls.distinct.sizeIs == conf.urls.size,
+            (),
+            ConfigValidationFailed(
+              s"Configuration error: `urls` must not repeat a url for extra synchronizer ${conf.alias.unwrap}."
+            ),
+          )
+        } yield conf
+      }
     implicit val validatorSynchronizerConfigReader: ConfigReader[ValidatorSynchronizerConfig] =
       deriveReader[ValidatorSynchronizerConfig]
     implicit val validatorTrustedSynchronizerConfigReader

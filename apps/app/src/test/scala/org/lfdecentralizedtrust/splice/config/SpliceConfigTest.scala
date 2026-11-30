@@ -51,10 +51,64 @@ class SpliceConfigTest extends AsyncWordSpec with BaseTest {
     val loaded =
       SpliceConfig.loadAndValidate(CantonConfig.mergeConfigs(config, Seq(rollForward))).value
     val synchronizer = loaded.validatorsByString("aliceValidator").domains.extra.loneElement
-    synchronizer.url shouldBe "http://localhost:27608"
+    synchronizer.sequencerUrls shouldBe Seq("http://localhost:27608")
     val rollForwardLsu = synchronizer.rollForwardLsu.value
     rollForwardLsu.newPhysicalSynchronizerSerial.value shouldBe 2
     rollForwardLsu.newPhysicalSynchronizerProtocolVersion shouldBe ProtocolVersion.v37
+  }
+
+  "Validator config for the sequencers of an extra synchronizer" should {
+    def withExtraSynchronizer(sequencers: String) = CantonConfig.mergeConfigs(
+      config,
+      Seq(
+        ConfigFactory.parseString(
+          s"""
+          |canton.validator-apps.aliceValidator.domains.extra = [
+          |  {
+          |    alias = "splitwell"
+          |    $sequencers
+          |  }
+          |]
+         """.stripMargin
+        )
+      ),
+    )
+
+    "load several urls" in {
+      val loaded = SpliceConfig
+        .loadAndValidate(
+          withExtraSynchronizer("""urls = ["http://localhost:5108", "http://localhost:5208"]""")
+        )
+        .value
+      val synchronizer = loaded.validatorsByString("aliceValidator").domains.extra.loneElement
+      synchronizer.sequencerUrls shouldBe Seq("http://localhost:5108", "http://localhost:5208")
+    }
+
+    Seq(
+      (
+        "both url and urls",
+        """url = "http://localhost:5108", urls = ["http://localhost:5208"]""",
+        "exactly one of `url` and `urls` must be set for extra synchronizer splitwell",
+      ),
+      (
+        "neither url nor urls",
+        "",
+        "exactly one of `url` and `urls` must be set for extra synchronizer splitwell",
+      ),
+      (
+        "a repeated url",
+        """urls = ["http://localhost:5108", "http://localhost:5108"]""",
+        "`urls` must not repeat a url for extra synchronizer splitwell",
+      ),
+    ).foreach { case (desc, sequencers, expectedError) =>
+      s"reject $desc" in {
+        SpliceConfig
+          .loadAndValidate(withExtraSynchronizer(sequencers))
+          .left
+          .value
+          .toString should include(expectedError)
+      }
+    }
   }
 
   "disableSvValidatorBftSequencerConnection" should {
