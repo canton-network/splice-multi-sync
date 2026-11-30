@@ -20,6 +20,7 @@ import com.digitalasset.canton.sequencing.{
 }
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.PhysicalSynchronizerId
+import com.digitalasset.canton.topology.transaction.GrpcConnection
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.util.MonadUtil
 import io.grpc.Status
@@ -31,7 +32,10 @@ import org.lfdecentralizedtrust.splice.environment.{
 }
 import org.lfdecentralizedtrust.splice.scan.admin.api.client.BftScanConnection
 import org.lfdecentralizedtrust.splice.scan.admin.api.client.commands.HttpScanAppClient.DsoSequencer
-import org.lfdecentralizedtrust.splice.validator.config.ValidatorAppBackendConfig
+import org.lfdecentralizedtrust.splice.validator.config.{
+  ValidatorAppBackendConfig,
+  ValidatorRollForwardLsuConfig,
+}
 
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -146,28 +150,103 @@ class SynchronizerConnector(
     }
   }
 
-  def ensureExtraDomainsRegistered()(implicit tc: TraceContext): Future[Unit] =
-    MonadUtil.sequentialTraverse_(config.domains.extra)(synchronizer =>
-      ensureDomainRegistered(
-        buildSynchronizerConfig(
-          synchronizer.alias,
-          None,
-          SequencerConnections.single(
-            GrpcSequencerConnection
-              .create(synchronizer.url)
-              .fold(
-                error =>
-                  throw Status.INVALID_ARGUMENT
-                    .withDescription(
-                      s"Invalid synchronizer url for synchronizer $synchronizer: $error"
-                    )
-                    .asRuntimeException(),
-                identity,
+  def ensureExtraSynchronizersRegisteredOrManualLsu()(implicit tc: TraceContext): Future[Unit] =
+    MonadUtil.sequentialTraverse_(config.domains.extra) { synchronizer =>
+      val sequencerConnection = GrpcSequencerConnection
+        .create(synchronizer.url)
+        .fold(
+          error =>
+            throw Status.INVALID_ARGUMENT
+              .withDescription(
+                s"Invalid synchronizer url for synchronizer $synchronizer: $error"
               )
-          ),
+              .asRuntimeException(),
+          identity,
         )
+      synchronizer.rollForwardLsu match {
+        case Some(rollForward) =>
+          rollForwardOrRegisterExtraSynchronizer(
+            synchronizer.alias,
+            sequencerConnection,
+            rollForward,
+          )
+        case None =>
+          ensureExtraSynchronizerRegistered(synchronizer.alias, sequencerConnection)
+      }
+    }
+
+  private def ensureExtraSynchronizerRegistered(
+      alias: SynchronizerAlias,
+      sequencerConnection: GrpcSequencerConnection,
+  )(implicit tc: TraceContext): Future[Unit] =
+    ensureDomainRegistered(
+      buildSynchronizerConfig(
+        alias,
+        None,
+        SequencerConnections.single(sequencerConnection),
       )
     )
+
+  /** Moves the participant to the nodes an extra synchronizer was rolled forward to, with a manual
+    * LSU, if it is still on an earlier serial. Otherwise registers the synchronizer.
+    */
+  private def rollForwardOrRegisterExtraSynchronizer(
+      alias: SynchronizerAlias,
+      newSequencerConnection: GrpcSequencerConnection,
+      rollForward: ValidatorRollForwardLsuConfig,
+  )(implicit tc: TraceContext): Future[Unit] =
+    participantAdminConnection.lookupRegisteredSynchronizer(alias).flatMap {
+      _.flatMap(registered => registered.psid.toOption.map(registered -> _)) match {
+        case Some((registered, currentPsid))
+            if currentPsid.serial < rollForward.newPhysicalSynchronizerSerial =>
+          val successorPsid = PhysicalSynchronizerId(
+            currentPsid.logical,
+            rollForward.newPhysicalSynchronizerSerial,
+            rollForward.newPhysicalSynchronizerProtocolVersion,
+          )
+          for {
+            upgradeTime <- participantAdminConnection
+              .listLsuAnnouncements(currentPsid.logical)
+              .map {
+                case Seq(announcement) => announcement.mapping.upgradeTime
+                case announcements =>
+                  throw Status.FAILED_PRECONDITION
+                    .withDescription(
+                      s"Expected exactly one LSU announcement on $currentPsid but got $announcements"
+                    )
+                    .asRuntimeException()
+              }
+            // The new sequencer keeps the id of the one it replaces.
+            sequencerId = registered.config.sequencerConnections.aliasToConnection.forgetNE.values
+              .flatMap(_.sequencerId)
+              .toSeq match {
+              case Seq(sequencerId) => sequencerId
+              case sequencerIds =>
+                throw Status.FAILED_PRECONDITION
+                  .withDescription(
+                    s"Expected exactly one sequencer for $alias but got $sequencerIds"
+                  )
+                  .asRuntimeException()
+            }
+            _ = logger.info(
+              s"Participant is on physical synchronizer id $currentPsid, initiating manual LSU to $successorPsid"
+            )
+            _ <- participantAdminConnection.performManualLsu(
+              currentPsid,
+              successorPsid,
+              Some(upgradeTime),
+              Map(
+                sequencerId -> GrpcConnection(
+                  newSequencerConnection.endpoints,
+                  newSequencerConnection.transportSecurity,
+                  newSequencerConnection.customTrustCertificates,
+                )
+              ),
+            )
+          } yield logger.info("Manual LSU completed")
+        case _ => ensureExtraSynchronizerRegistered(alias, newSequencerConnection)
+      }
+    }
 
   private def ensureDomainRegistered(
       syncConfig: SynchronizerConnectionConfig
@@ -302,10 +381,20 @@ class SynchronizerConnector(
               case None =>
                 serialSequencers
             }
-            val validConnections = extractValidConnections(
+            val validConnections = SynchronizerConnector.extractValidConnections(
               svFilteredSequencers,
               domainTime,
             )
+            val sequencerIdsPublishedBySeveralSvs = validConnections
+              .groupBy(_.sequencerId)
+              .collect {
+                case (Some(sequencerId), connections) if connections.sizeIs > 1 => sequencerId
+              }
+            if (sequencerIdsPublishedBySeveralSvs.nonEmpty) {
+              logger.warn(
+                s"Sequencer ids $sequencerIdsPublishedBySeveralSvs are published by several SVs, connecting to each published url with the published id as expected sequencer id"
+              )
+            }
             logger.debug(
               s"For synchronizer ${config.domains.global.alias} at time $domainTime using $validConnections from scan"
             )
@@ -316,27 +405,40 @@ class SynchronizerConnector(
     }
   }
 
-  private def extractValidConnections(
+}
+
+object SynchronizerConnector {
+
+  private[domain] def extractValidConnections(
       sequencers: Seq[DsoSequencer],
       domainTime: CantonTimestamp,
   ): Seq[GrpcSequencerConnection] = {
-    // sequencer connections will be ignore if they are with a invalid Alias, empty url or not yet available (`before availableAfter`)
-    sequencers
-      .collect {
-        case DsoSequencer(_, id, url, _, availableAfter)
-            if url.nonEmpty && !domainTime.toInstant
-              .isBefore(availableAfter) =>
-          for {
-            sequencerAlias <- SequencerAlias.create(id.toProtoPrimitive)
-            grpcSequencerConnection <- GrpcSequencerConnection.create(
-              url,
-              None,
-              sequencerAlias,
-            )
-          } yield grpcSequencerConnection
-      }
-      .collect { case Right(conn) =>
-        conn
+    // sequencers are ignored if they have an empty url or are not yet available (`before availableAfter`)
+    val availableSequencers = sequencers
+      .filter(sequencer =>
+        sequencer.url.nonEmpty && !domainTime.toInstant.isBefore(sequencer.availableAfter)
+      )
+      .distinctBy(sequencer => (sequencer.id, sequencer.url))
+    val publishersPerSequencerId =
+      availableSequencers.groupMapReduce(_.id)(_ => 1)(_ + _)
+    availableSequencers
+      .flatMap { sequencer =>
+        // alias must be unique so if we have duplicates we add the sv name
+        val aliasName =
+          if (publishersPerSequencerId.getOrElse(sequencer.id, 0) > 1)
+            s"${sequencer.id.toProtoPrimitive}-${sequencer.svName}"
+          else sequencer.id.toProtoPrimitive
+        // connections with an invalid alias or url are ignored
+        (for {
+          sequencerAlias <- SequencerAlias.create(aliasName)
+          grpcSequencerConnection <- GrpcSequencerConnection.create(
+            sequencer.url,
+            None,
+            sequencerAlias,
+            sequencerId = Some(sequencer.id),
+          )
+        } yield grpcSequencerConnection).toOption
       }
   }
+
 }
