@@ -7,7 +7,12 @@
 // operator. Each phase below says what the operator of a node does in it, what it needs to have received before, and
 // what it shares afterwards. Based on https://docs.canton.network/global-synchronizer/extension-synchronizers/synchronizer-operations#set-up-a-decentralized-synchronizer
 
-import com.digitalasset.canton.console.{InstanceReference, MediatorReference, ParticipantReference, SequencerReference}
+import com.digitalasset.canton.console.{
+  InstanceReference,
+  MediatorReference,
+  ParticipantReference,
+  SequencerReference,
+}
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.protocol.{DynamicSynchronizerParameters, SynchronizerLimits}
 import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.GenericSignedTopologyTransaction
@@ -241,7 +246,10 @@ nodes.foreach { node =>
 
 val identityTransactions = nodes.flatMap(node => readTransactions(s"identity-${node.index}.bin"))
 val identityMembers: Seq[Member] =
-  identityTransactions.flatMap(_.selectMapping[OwnerToKeyMapping].toList).map(_.mapping.member).distinct
+  identityTransactions
+    .flatMap(_.selectMapping[OwnerToKeyMapping].toList)
+    .map(_.mapping.member)
+    .distinct
 val sequencerIds: Seq[SequencerId] = identityMembers.collect { case id: SequencerId => id }
 val mediatorIds: Seq[MediatorId] = identityMembers.collect { case id: MediatorId => id }
 val participantIds: Seq[ParticipantId] = identityMembers.collect { case id: ParticipantId => id }
@@ -275,7 +283,8 @@ if (alreadyBootstrapped) {
     println(s"Signing the decentralized namespace with ${node.sequencer.name}...")
     // A temporary topology store that holds all identities.
     val tempStore = getOrCreateTemporaryStore(node.sequencer, setupStoreName)
-    node.sequencer.topology.transactions.load(identityTransactions, tempStore, ForceFlag.AlienMember)
+    node.sequencer.topology.transactions
+      .load(identityTransactions, tempStore, ForceFlag.AlienMember)
     val dnsCode = Seq(DecentralizedNamespaceDefinition.code)
     val proposed = signedByNode(node.sequencer, tempStore, dnsCode)
     val decentralizedNamespace =
@@ -303,7 +312,6 @@ if (!alreadyBootstrapped) {
   nodes.foreach { node =>
     println(s"Signing the genesis topology with ${node.sequencer.name}...")
     val tempStore = getTemporaryStore(node.sequencer, setupStoreName)
-    node.sequencer.topology.transactions.load(identityTransactions, tempStore, ForceFlag.AlienMember)
     nodes.foreach { signer =>
       node.sequencer.topology.transactions.load(
         readTransactions(s"dns-${signer.index}.bin"),
@@ -343,10 +351,10 @@ if (!alreadyBootstrapped) {
 if (!alreadyBootstrapped) {
   nodes.foreach { node =>
     val tempStore = getTemporaryStore(node.sequencer, setupStoreName)
-    node.sequencer.topology.transactions.load(identityTransactions, tempStore, ForceFlag.AlienMember)
     // The namespace needs the signatures of enough owners to be authorized before it can authorize the genesis
     // transactions, so load all the namespace proposals first.
-    (nodes.map(signer => s"dns-${signer.index}.bin") ++ nodes.map(signer => s"genesis-${signer.index}.bin"))
+    nodes
+      .map(signer => s"genesis-${signer.index}.bin")
       .foreach { file =>
         node.sequencer.topology.transactions.load(
           readTransactions(file),
@@ -374,7 +382,9 @@ if (!alreadyBootstrapped) {
         physicalSynchronizerId,
         // The mediator connects to the sequencer of its own namespace, which it knows as ownsequencer.
         SequencerConnections.tryMany(
-          Seq(ownsequencer.sequencerConnection.withAlias(SequencerAlias.tryCreate(ownsequencer.name))),
+          Seq(
+            ownsequencer.sequencerConnection.withAlias(SequencerAlias.tryCreate(ownsequencer.name))
+          ),
           PositiveInt.one,
           NonNegativeInt.zero,
           SubmissionRequestAmplification.NoAmplification,
@@ -385,7 +395,9 @@ if (!alreadyBootstrapped) {
       )
     }
 
-    utils.retry_until_true(node.sequencer.health.initialized() && node.mediator.health.initialized())
+    utils.retry_until_true(
+      node.sequencer.health.initialized() && node.mediator.health.initialized()
+    )
     node.sequencer.topology.stores.drop_temporary_topology_store(tempStore)
   }
 }
@@ -506,7 +518,9 @@ participantIds.foreach { participantId =>
       )
       .exists(r => !proposals || r.context.signedBy.contains(fingerprint(node)))
 
-  proposeBySigningSequencers(s"Granting synchronizer permission to ${participantId.uid.identifier}")(
+  proposeBySigningSequencers(
+    s"Granting synchronizer permission to ${participantId.uid.identifier}"
+  )(
     isDone = hasPermission(_, proposals = false),
     hasProposed = hasPermission(_, proposals = true),
     propose = node =>
@@ -541,7 +555,9 @@ trafficNodes.foreach { node =>
       .get(member)
       .exists(_.serial.isDefined)
     if (hasTrafficBalance) {
-      println(s"$name already has a traffic balance in the view of ${node.sequencer.name}, skipping")
+      println(
+        s"$name already has a traffic balance in the view of ${node.sequencer.name}, skipping"
+      )
     } else {
       println(s"${node.sequencer.name} sets the traffic balance of $name to max...")
       node.sequencer.traffic_control.set_traffic_balance(member, PositiveInt.one, maxTraffic)
@@ -560,7 +576,11 @@ nodes.foreach { node =>
   } else {
     println(s"Connecting ${node.participant.name} to the synchronizer...")
     // synchronize = None: the default waits for all console nodes to be idle, including ownsequencer, whose admin API isn't reachable from this console.
-    node.participant.synchronizers.connect_local(ownsequencer, synchronizerAlias, synchronize = None)
+    node.participant.synchronizers.connect_local(
+      ownsequencer,
+      synchronizerAlias,
+      synchronize = None,
+    )
     utils.retry_until_true(node.participant.synchronizers.is_connected(synchronizerId))
   }
 }
