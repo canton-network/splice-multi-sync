@@ -649,7 +649,7 @@ function auth0ForDSyncNamespace(
 ): pulumi.Output<Auth0NamespaceConfig> {
   const id = namespace.replace(/-/g, '');
   const aud = createLedgerApiAudience(
-    `${id}LedgerApi`,
+    namespace,
     clusterBasename,
     provider,
     true // We create the audience also for non-prod clusters, as we did not create it manually and don't want to (as opposed to other tenants where we're still using hand-created legacy stuff).
