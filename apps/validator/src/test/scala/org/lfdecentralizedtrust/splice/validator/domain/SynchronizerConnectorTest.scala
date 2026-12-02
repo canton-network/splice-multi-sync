@@ -8,6 +8,7 @@ import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.sequencing.{
   GrpcSequencerConnection,
+  SequencerConnectionPenaltyConfig,
   SequencerConnectionPoolDelays,
   SequencerConnections,
   SubmissionRequestAmplification,
@@ -84,6 +85,7 @@ class SynchronizerConnectorTest extends AnyWordSpec with BaseTest {
         SubmissionRequestAmplification.NoAmplification,
         SequencerConnectionPoolDelays.default,
         SubscriptionLivenessLimits.default,
+        SequencerConnectionPenaltyConfig.default,
       ) shouldBe a[Right[?, ?]]
     }
 

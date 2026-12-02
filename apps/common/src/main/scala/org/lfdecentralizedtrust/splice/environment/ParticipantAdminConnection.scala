@@ -30,6 +30,7 @@ import com.digitalasset.canton.grpc.OutputFileStreamObserver
 import com.digitalasset.canton.logging.NamedLoggerFactory
 import com.digitalasset.canton.participant.admin.data.{
   ContractImportMode,
+  LsuForceFlag,
   RepresentativePackageIdOverride,
 }
 import com.digitalasset.canton.participant.synchronizer.SynchronizerConnectionConfig
@@ -542,10 +543,17 @@ class ParticipantAdminConnection(
       successorPsid: PhysicalSynchronizerId,
       upgradeTime: Option[CantonTimestamp],
       sequencerSuccessors: Map[SequencerId, GrpcConnection],
+      forceFlags: Set[LsuForceFlag],
   )(implicit tc: TraceContext): Future[Unit] =
     runCmd(
       ParticipantAdminCommands.SynchronizerConnectivity
-        .PerformManualLsu(currentPsid, successorPsid, upgradeTime, Left(sequencerSuccessors))
+        .PerformManualLsu(
+          currentPsid,
+          successorPsid,
+          upgradeTime,
+          Left(sequencerSuccessors),
+          forceFlags,
+        )
     )
 
   /** Performs a manual LSU that replaces the connection config instead of moving each sequencer of
@@ -556,6 +564,7 @@ class ParticipantAdminConnection(
       successorPsid: PhysicalSynchronizerId,
       upgradeTime: Option[CantonTimestamp],
       successorConfig: SynchronizerConnectionConfig,
+      forceFlags: Set[LsuForceFlag],
   )(implicit tc: TraceContext): Future[Unit] =
     runCmd(
       ParticipantAdminCommands.SynchronizerConnectivity
@@ -564,6 +573,7 @@ class ParticipantAdminConnection(
           successorPsid,
           upgradeTime,
           Right(SynchronizerConnectionConfigAccess.fromInternal(successorConfig)),
+          forceFlags,
         )
     )
 }
