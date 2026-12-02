@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   DecentralizedSynchronizerMigrationConfig,
+  EnvVarConfigSchema,
+  K8sResourceSchema,
   SynchronizerMigrationSchema,
 } from '@canton-network/splice-pulumi-common';
 import { clusterYamlConfig } from '@canton-network/splice-pulumi-common/src/config/config';
@@ -11,10 +13,22 @@ import { StaticSvConfig } from './config';
 import { withPhysicalSynchronizers } from './physicalSynchronizerConfig';
 import { SyncNodeSchema } from './singleSvConfig';
 
+const SyncOperatorConfigSchema = z
+  .object({
+    additionalEnvVars: z.array(EnvVarConfigSchema).default([]),
+    additionalJvmOptions: z.string().optional(),
+    resources: K8sResourceSchema,
+  })
+  .strict();
+
+const DsyncNodeConfigSchema = SyncNodeSchema.extend({
+  syncOperator: SyncOperatorConfigSchema.optional(),
+});
+
 const DSyncSchema = z
   .object({
     migration: SynchronizerMigrationSchema,
-    nodes: z.record(z.string(), SyncNodeSchema).default({}),
+    nodes: z.record(z.string(), DsyncNodeConfigSchema).default({}),
   })
   .transform(dsync => {
     const migrationConfig = new DecentralizedSynchronizerMigrationConfig(dsync.migration);

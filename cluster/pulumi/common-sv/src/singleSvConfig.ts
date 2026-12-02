@@ -142,17 +142,9 @@ const SvValidatorAppConfigSchema = z
   })
   .and(ValidatorAppConfigSchema);
 // TODO(splice#7780): consider what else we need to support out of SingleSvConfigSchema also for dsyncs, and move those here.
-const SyncOperatorConfigSchema = z
-  .object({
-    additionalEnvVars: z.array(EnvVarConfigSchema).default([]),
-    additionalJvmOptions: z.string().optional(),
-    resources: K8sResourceSchema,
-  })
-  .strict();
 export const SyncNodeSchema = z
   .object({
     participant: SvParticipantConfigSchema.optional(),
-    syncOperator: SyncOperatorConfigSchema.optional(),
     sequencer: SvSequencerConfigSchema.prefault({}),
     mediator: SvMediatorConfigSchema.prefault({}),
     cantonBft: SvCantonBftConfigSchema.optional(),
