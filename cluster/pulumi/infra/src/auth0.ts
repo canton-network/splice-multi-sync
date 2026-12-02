@@ -148,6 +148,27 @@ function createParticipantAdminApiAudience(
   return { value: identifier, output: resource.identifier };
 }
 
+function createSyncOperatorApiAudience(
+  namespace: string,
+  clusterBasename: string,
+  auth0DomainProvider: auth0.Provider
+): ResolvedOutput<string> {
+  const identifier = getApiAudience('syncOperatorApi', namespace);
+  const resource = new auth0.ResourceServer(
+    `SyncOperatorApi${namespace
+      .split('-')
+      .map(s => _.capitalize(s))
+      .join('')}`,
+    {
+      name: `Sync Operator API for node ${namespace} on ${clusterBasename} (Pulumi managed)`,
+      identifier,
+      tokenLifetime: tokenLifetime(),
+    },
+    { provider: auth0DomainProvider }
+  );
+  return { value: identifier, output: resource.identifier };
+}
+
 function newM2MApp(
   resourceName: string,
   name: string,
@@ -640,6 +661,7 @@ function auth0ForDSyncNamespace(
     clusterBasename,
     provider
   );
+  const syncOperatorAud = createSyncOperatorApiAudience(namespace, clusterBasename, provider);
   const opApp = newM2MApp(
     `${id}DsyncOpApp`,
     `${id.toUpperCase()} dSync Operator`,
@@ -647,17 +669,18 @@ function auth0ForDSyncNamespace(
     clusterBasename,
     aud,
     participantAdminAud,
-    aud, // For now, no need for a separate audience for the app, as it doesn't have an admin API yet
+    syncOperatorAud,
     provider,
     false // We don't want to support the legacy audience for dSync, as its tenant does not have the manually created audience, and we'd rather not create it manually.
   );
   return pulumi
-    .all([aud.output, participantAdminAud.output, opApp.id])
-    .apply(([audValue, adminAudValue, opAppValue]) => {
+    .all([aud.output, participantAdminAud.output, syncOperatorAud.output, opApp.id])
+    .apply(([audValue, adminAudValue, syncOperatorAudValue, opAppValue]) => {
       return {
         audiences: {
           ledgerApi: audValue,
           participantAdminApi: adminAudValue,
+          syncOperatorApi: syncOperatorAudValue,
         },
         backendClientIds: {
           dSync: opAppValue,

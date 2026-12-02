@@ -15,6 +15,13 @@ participant:
     requests:
       cpu: "1"
       memory: "12Gi"
+syncOperator:
+  resources:
+    limits:
+      memory: "1536Mi"
+    requests:
+      cpu: "0.2"
+      memory: "1536Mi"
 sequencer:
   enableAntiAffinity: false
   resources:
