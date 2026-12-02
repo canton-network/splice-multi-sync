@@ -531,9 +531,8 @@ participantIds.foreach { participantId =>
 }
 
 // Base traffic is zero, so every participant and mediator needs purchased traffic to be able to submit anything.
-// The sync operator apps (one per node) grant unlimited traffic to all mediators and to all participants that have
-// permission to join the synchronizer (which they have by now), so there is nothing to do here. We don't wait for
-// them either, but the ping at the end retries until the traffic has arrived.
+// The sync operator apps grant unlimited traffic to all mediators and to all participants that have permission
+// to join the synchronizer (which they have by now), so there is nothing to do here.
 
 // ---------------------------------------------------------------------------------------------------------------
 // Phase 6: every operator connects its participant to the sequencer in its own namespace.
