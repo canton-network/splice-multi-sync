@@ -326,7 +326,8 @@ tests:
     set:
       extraDomains:
         - alias: "dsync"
-          urls: [ "https://sequencer-1.dsync.mock.com", "https://sequencer-2.dsync.mock.com" ]
+          sequencers:
+            urls: [ "https://sequencer-1.dsync.mock.com", "https://sequencer-2.dsync.mock.com" ]
     documentSelector:
       path: kind
       value: Deployment
@@ -336,7 +337,31 @@ tests:
           value: |
             canton.validator-apps.validator_backend.domains.extra.0 = {
               alias = "dsync"
-              urls = ["https://sequencer-1.dsync.mock.com","https://sequencer-2.dsync.mock.com"]
+              sequencers = {
+                urls = ["https://sequencer-1.dsync.mock.com","https://sequencer-2.dsync.mock.com"]
+              }
+            }
+
+  - it: "configures a sequencer threshold for an extra domain"
+    set:
+      extraDomains:
+        - alias: "dsync"
+          sequencers:
+            urls: [ "https://sequencer-1.dsync.mock.com", "https://sequencer-2.dsync.mock.com" ]
+            threshold: 2
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name=='validator-app')].env[?(@.name=='ADDITIONAL_CONFIG_EXTRA_DOMAIN_0')].value
+          value: |
+            canton.validator-apps.validator_backend.domains.extra.0 = {
+              alias = "dsync"
+              sequencers = {
+                urls = ["https://sequencer-1.dsync.mock.com","https://sequencer-2.dsync.mock.com"]
+                threshold = 2
+              }
             }
 
   - it: "configures a roll-forward LSU of an extra domain"
@@ -363,12 +388,13 @@ tests:
               }
             }
 
-  - it: "rejects an extra domain with both url and urls"
+  - it: "rejects an extra domain with both url and sequencers"
     set:
       extraDomains:
         - alias: "dsync"
           url: "https://sequencer-1.dsync.mock.com"
-          urls: [ "https://sequencer-2.dsync.mock.com" ]
+          sequencers:
+            urls: [ "https://sequencer-2.dsync.mock.com" ]
     asserts:
       - failedTemplate: {}
 

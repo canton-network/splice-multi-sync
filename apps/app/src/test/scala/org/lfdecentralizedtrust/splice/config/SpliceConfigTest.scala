@@ -77,28 +77,51 @@ class SpliceConfigTest extends AsyncWordSpec with BaseTest {
     "load several urls" in {
       val loaded = SpliceConfig
         .loadAndValidate(
-          withExtraSynchronizer("""urls = ["http://localhost:5108", "http://localhost:5208"]""")
+          withExtraSynchronizer(
+            """sequencers.urls = ["http://localhost:5108", "http://localhost:5208"]"""
+          )
         )
         .value
       val synchronizer = loaded.validatorsByString("aliceValidator").domains.extra.loneElement
       synchronizer.sequencerUrls shouldBe Seq("http://localhost:5108", "http://localhost:5208")
+      synchronizer.sequencers.value.threshold shouldBe None
+    }
+
+    "load a threshold" in {
+      val loaded = SpliceConfig
+        .loadAndValidate(
+          withExtraSynchronizer(
+            """sequencers {
+              |  urls = ["http://localhost:5108", "http://localhost:5208"]
+              |  threshold = 2
+              |}""".stripMargin
+          )
+        )
+        .value
+      val synchronizer = loaded.validatorsByString("aliceValidator").domains.extra.loneElement
+      synchronizer.sequencers.value.threshold.value.unwrap shouldBe 2
     }
 
     Seq(
       (
-        "both url and urls",
-        """url = "http://localhost:5108", urls = ["http://localhost:5208"]""",
-        "exactly one of `url` and `urls` must be set for extra synchronizer splitwell",
+        "both url and sequencers",
+        """url = "http://localhost:5108", sequencers.urls = ["http://localhost:5208"]""",
+        "exactly one of `url` and `sequencers` must be set for extra synchronizer splitwell",
       ),
       (
-        "neither url nor urls",
+        "neither url nor sequencers",
         "",
-        "exactly one of `url` and `urls` must be set for extra synchronizer splitwell",
+        "exactly one of `url` and `sequencers` must be set for extra synchronizer splitwell",
       ),
       (
         "a repeated url",
-        """urls = ["http://localhost:5108", "http://localhost:5108"]""",
-        "`urls` must not repeat a url for extra synchronizer splitwell",
+        """sequencers.urls = ["http://localhost:5108", "http://localhost:5108"]""",
+        "`sequencers.urls` must not repeat a url for extra synchronizer splitwell",
+      ),
+      (
+        "a threshold above the number of urls",
+        """sequencers { urls = ["http://localhost:5108", "http://localhost:5208"], threshold = 3 }""",
+        "Length of `sequencers.urls` should be greater than or equal to `sequencers.threshold` for extra synchronizer splitwell",
       ),
     ).foreach { case (desc, sequencers, expectedError) =>
       s"reject $desc" in {

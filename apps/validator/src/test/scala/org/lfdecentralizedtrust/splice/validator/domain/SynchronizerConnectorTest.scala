@@ -107,8 +107,12 @@ class SynchronizerConnectorTest extends AnyWordSpec with BaseTest {
     val amplificationPatience = NonNegativeFiniteDuration.tryOfSeconds(10)
 
     def extraSequencerConnections(urls: String*) =
+      extraSequencerConnectionsWithThreshold(None, urls*)
+
+    def extraSequencerConnectionsWithThreshold(threshold: Option[PositiveInt], urls: String*) =
       SynchronizerConnector.extraSequencerConnections(
         urls,
+        threshold,
         amplificationPatience,
         SequencerConnectionPoolDelays.default,
         SubscriptionLivenessLimits.default,
@@ -132,6 +136,18 @@ class SynchronizerConnectorTest extends AnyWordSpec with BaseTest {
       connections.sequencerLivenessMargin shouldBe NonNegativeInt.one
       connections.submissionRequestAmplification shouldBe SubmissionRequestAmplification(
         PositiveInt.tryCreate(2),
+        amplificationPatience,
+      )
+    }
+
+    "use a configured threshold" in {
+      val urls = (1 to 4).map(n => s"http://sequencer$n:5008")
+      val connections =
+        extraSequencerConnectionsWithThreshold(Some(PositiveInt.tryCreate(3)), urls*).value
+      connections.sequencerTrustThreshold shouldBe PositiveInt.tryCreate(3)
+      connections.sequencerLivenessMargin shouldBe NonNegativeInt.one
+      connections.submissionRequestAmplification shouldBe SubmissionRequestAmplification(
+        PositiveInt.tryCreate(3),
         amplificationPatience,
       )
     }

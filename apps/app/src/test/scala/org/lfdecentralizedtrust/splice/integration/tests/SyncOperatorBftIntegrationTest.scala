@@ -3,6 +3,7 @@
 
 package org.lfdecentralizedtrust.splice.integration.tests
 
+import cats.data.NonEmptyList
 import com.digitalasset.canton.SynchronizerAlias
 import com.digitalasset.canton.admin.api.client.data.GrpcSequencerConnection
 import com.digitalasset.canton.admin.api.client.data.SubmissionRequestAmplificationAccess.*
@@ -35,6 +36,7 @@ import org.lfdecentralizedtrust.splice.util.StandaloneCanton
 import org.lfdecentralizedtrust.splice.validator.config.{
   ValidatorAppBackendConfig,
   ValidatorExtraSynchronizerConfig,
+  ValidatorExtraSynchronizerSequencersConfig,
 }
 
 import scala.concurrent.duration.*
@@ -90,7 +92,13 @@ class SyncOperatorBftIntegrationTest extends IntegrationTest with StandaloneCant
                 Seq(
                   ValidatorExtraSynchronizerConfig(
                     synchronizerAlias,
-                    urls = (1 to 4).map(n => s"http://localhost:${sequencerPublicPort(n)}"),
+                    sequencers = Some(
+                      ValidatorExtraSynchronizerSequencersConfig(
+                        NonEmptyList
+                          .of(1, 2, 3, 4)
+                          .map(n => s"http://localhost:${sequencerPublicPort(n)}")
+                      )
+                    ),
                   )
                 )
               )

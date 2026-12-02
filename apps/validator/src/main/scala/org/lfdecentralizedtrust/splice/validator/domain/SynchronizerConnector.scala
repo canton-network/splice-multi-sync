@@ -155,6 +155,7 @@ class SynchronizerConnector(
       val sequencerConnections = SynchronizerConnector
         .extraSequencerConnections(
           synchronizer.sequencerUrls,
+          synchronizer.sequencers.flatMap(_.threshold),
           config.sequencerRequestAmplificationPatience.toInternal,
           config.sequencerConnectionPoolDelays.toInternal,
           config.subscriptionLivenessLimits.toInternal,
@@ -400,11 +401,12 @@ class SynchronizerConnector(
 object SynchronizerConnector {
 
   /** The connections to the sequencers of an extra synchronizer. A single sequencer is connected to
-    * as before. Several of them get the thresholds used for the global synchronizer, and are named
-    * after their urls as aliases must be unique.
+    * as before. Several of them get the configured threshold, or else the one used for the global
+    * synchronizer, and are named after their urls as aliases must be unique.
     */
   private[domain] def extraSequencerConnections(
       urls: Seq[String],
+      configuredThreshold: Option[PositiveInt],
       amplificationPatience: NonNegativeFiniteDuration,
       connectionPoolDelays: SequencerConnectionPoolDelays,
       subscriptionLivenessLimits: SubscriptionLivenessLimits,
@@ -419,12 +421,21 @@ object SynchronizerConnector {
               .flatMap(alias => GrpcSequencerConnection.create(url, sequencerAlias = alias))
           )
           nonEmptyConnections <- NonEmpty.from(connections).toRight("no sequencer url is set")
+          threshold = configuredThreshold.getOrElse(
+            Thresholds.sequencerConnectionsSizeThreshold(urls.size)
+          )
           sequencerConnections <- SequencerConnections.many(
             nonEmptyConnections,
-            Thresholds.sequencerConnectionsSizeThreshold(urls.size),
+            threshold,
             Thresholds.sequencerConnectionsLivenessMargin(urls.size),
+            // As for the global synchronizer, the amplification is at least the threshold.
             SubmissionRequestAmplification(
-              Thresholds.sequencerSubmissionRequestAmplification(urls.size),
+              PositiveInt.tryCreate(
+                Math.max(
+                  threshold.unwrap,
+                  Thresholds.sequencerSubmissionRequestAmplification(urls.size).unwrap,
+                )
+              ),
               amplificationPatience,
             ),
             connectionPoolDelays,

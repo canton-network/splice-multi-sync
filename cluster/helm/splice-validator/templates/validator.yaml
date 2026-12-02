@@ -168,8 +168,13 @@ spec:
               {{- with $domain.url }}
               url = {{ . | quote }}
               {{- end }}
-              {{- with $domain.urls }}
-              urls = {{ . | toJson }}
+              {{- with $domain.sequencers }}
+              sequencers = {
+                urls = {{ .urls | toJson }}
+                {{- with .threshold }}
+                threshold = {{ . }}
+                {{- end }}
+              }
               {{- end }}
               {{- with $domain.rollForwardLsu }}
               roll-forward-lsu = {
