@@ -1,5 +1,6 @@
 // Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
+import { dsyncNameByNodeName } from '../config/dsyncNodes';
 import { ClusterBasename } from '../config/gcpConfig';
 import { auth0Config } from './config';
 
@@ -40,6 +41,10 @@ export function getApiAudience(
   }
   if (api === 'syncOperatorApi') {
     return `https://sync_operator_api.${namespace}.${ClusterBasename}.canton.network`;
+  }
+  if (api === 'ledgerApi' && dsyncNameByNodeName.has(namespace)) {
+    // dSync nodes have their own Auth0 tenant, where the infra stack always creates a ledger API per node
+    return `https://ledger_api.${namespace}.${ClusterBasename}.canton.network`;
   }
   const audienceConfig = auth0Config.audiences[api];
   switch (audienceConfig.type) {

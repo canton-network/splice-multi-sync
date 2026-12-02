@@ -39,9 +39,7 @@ function createLedgerApiAudience(
   forceCreate: boolean = false // create the audience also for non-prod clusters. TODO(#2873): drop the manually-created legacy audience, always create via pulumi
 ): ResolvedOutput<string> {
   const audienceConfig = auth0Config.audiences.ledgerApi;
-  const identifier = forceCreate
-    ? `https://ledger_api.${namespace}.${clusterBasename}.canton.network`
-    : getApiAudience('ledgerApi', namespace);
+  const identifier = getApiAudience('ledgerApi', namespace);
   if (audienceConfig.type === 'namespaced-managed' || forceCreate) {
     // On prod clusters, we create a ledger API per SV namespace
     const resource = new auth0.ResourceServer(

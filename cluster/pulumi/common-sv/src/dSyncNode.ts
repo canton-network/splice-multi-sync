@@ -7,6 +7,10 @@ import {
   SynchronizerMigrationSchema,
 } from '@canton-network/splice-pulumi-common';
 import { clusterYamlConfig } from '@canton-network/splice-pulumi-common/src/config/config';
+import {
+  dsyncNameByNodeName,
+  fullDSyncNodeName,
+} from '@canton-network/splice-pulumi-common/src/config/dsyncNodes';
 import { z } from 'zod';
 
 import { StaticSvConfig } from './config';
@@ -55,10 +59,9 @@ export const clusterDSyncsConfiguration: Record<string, DSyncConfiguration> = Ob
       dsyncName,
       {
         ...dsync,
-        // The full node name is `${dsyncName}-${nodeName}`, where nodeName is the key under `nodes` in the yaml.
         nodes: Object.fromEntries(
           Object.entries(dsync.nodes).map(([nodeName, nodeConfig]) => [
-            `${dsyncName}-${nodeName}`,
+            fullDSyncNodeName(dsyncName, nodeName),
             nodeConfig,
           ])
         ),
@@ -66,20 +69,6 @@ export const clusterDSyncsConfiguration: Record<string, DSyncConfiguration> = Ob
     ]
   )
 );
-
-// Full node names (`${dsyncName}-${nodeName}`) are used for namespaces and stack names, so they must be unique across all dsyncs.
-const dsyncNameByNodeName = new Map<string, string>();
-for (const [dsyncName, dsync] of Object.entries(clusterDSyncsConfiguration)) {
-  for (const nodeName of Object.keys(dsync.nodes)) {
-    const existing = dsyncNameByNodeName.get(nodeName);
-    if (existing !== undefined) {
-      throw new Error(
-        `dsync node name ${nodeName} is used in both dsync ${existing} and dsync ${dsyncName}`
-      );
-    }
-    dsyncNameByNodeName.set(nodeName, dsyncName);
-  }
-}
 
 const dsyncForNode = (dSyncNodeName: string): DSyncConfiguration => {
   const dsyncName = dsyncNameByNodeName.get(dSyncNodeName);
