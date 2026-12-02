@@ -532,21 +532,8 @@ participantIds.foreach { participantId =>
 
 // Base traffic is zero, so every participant and mediator needs purchased traffic to be able to submit anything.
 // The sync operator apps (one per node) grant unlimited traffic to all mediators and to all participants that have
-// permission to join the synchronizer (which they have by now), so there is nothing to do here but to wait for them,
-// to avoid connecting the participants before they have traffic. The sequencers only report the traffic state of
-// members that are known in the topology, so we can only observe this for the mediators.
-nodes.foreach { node =>
-  mediatorIds.foreach { mediatorId =>
-    println(s"Waiting for the sync operator to give ${mediatorId.uid.identifier.unwrap} traffic in ${node.sequencer.name}...")
-    utils.retry_until_true(
-      node.sequencer.traffic_control
-        .traffic_state_of_members(Seq(mediatorId))
-        .trafficStates
-        .get(mediatorId)
-        .exists(_.serial.isDefined)
-    )
-  }
-}
+// permission to join the synchronizer (which they have by now), so there is nothing to do here. We don't wait for
+// them either, but the ping at the end retries until the traffic has arrived.
 
 // ---------------------------------------------------------------------------------------------------------------
 // Phase 6: every operator connects its participant to the sequencer in its own namespace.
@@ -569,4 +556,9 @@ nodes.foreach { node =>
 }
 
 println("dSync bootstrapped and ready. Running ping test...")
-nodes(0).participant.health.ping(nodes(1).participant.id, 10.seconds, synchronizerId)
+// The nodes only work once the sync operators have granted them traffic, so we retry for a while.
+utils.retry_until_true(10.minutes) {
+  scala.util
+    .Try(nodes(0).participant.health.ping(nodes(1).participant.id, 10.seconds, synchronizerId))
+    .isSuccess
+}
