@@ -5,8 +5,10 @@ import {
   CnChartVersion,
   DomainMigrationIndex,
   ExactNamespace,
+  HELM_CHART_TIMEOUT_SEC,
   getAdditionalJvmOptions,
   getApiAudience,
+  appsKubernetesScheduling,
   installSpliceHelmChart,
   type Auth0Config,
   type InstalledHelmChart,
@@ -44,8 +46,21 @@ export function installSyncOperator(
     additionalJvmOptions: getAdditionalJvmOptions(syncOperator?.additionalJvmOptions),
     resources: syncOperator?.resources,
   };
-  return installSpliceHelmChart(xns, 'sync-operator', 'splice-sync-operator', values, version, {
-    ...(opts ?? {}),
-    dependsOn: [...(opts?.dependsOn ?? []), db],
-  });
+  return installSpliceHelmChart(
+    xns,
+    'sync-operator',
+    'splice-sync-operator',
+    values,
+    version,
+    {
+      ...(opts ?? {}),
+      dependsOn: [...(opts?.dependsOn ?? []), db],
+    },
+    true,
+    appsKubernetesScheduling,
+    HELM_CHART_TIMEOUT_SEC,
+    // The operator only becomes ready once the dsync has been bootstrapped (the sequencer is initialized, traffic control is
+    // on, ...), which happens after this stack is deployed, see build-tools/bootstrap-dsync.sc.
+    true
+  );
 }
