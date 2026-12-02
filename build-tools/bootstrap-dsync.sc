@@ -14,7 +14,7 @@ import com.digitalasset.canton.console.{
   SequencerReference,
 }
 import com.digitalasset.canton.discard.Implicits.DiscardOps
-import com.digitalasset.canton.protocol.{DynamicSynchronizerParameters, SynchronizerLimits}
+import com.digitalasset.canton.protocol.{DynamicSynchronizerParameters, TopologyLimitsView}
 import com.digitalasset.canton.topology.transaction.SignedTopologyTransaction.GenericSignedTopologyTransaction
 import com.digitalasset.canton.topology.transaction.TopologyTransactionDeserializationContext
 import java.nio.file.{Files, Path, Paths}
@@ -72,7 +72,7 @@ def writeTransactions(
 def readTransactions(name: String): Seq[GenericSignedTopologyTransaction] =
   SignedTopologyTransactions
     .readFromTrustedFile(
-      TopologyTransactionDeserializationContext(SynchronizerLimits.default),
+      TopologyTransactionDeserializationContext(TopologyLimitsView.default),
       exchangeFile(name),
     )
     .fold(err => sys.error(s"Unable to read $name: $err"), _.transactions)
