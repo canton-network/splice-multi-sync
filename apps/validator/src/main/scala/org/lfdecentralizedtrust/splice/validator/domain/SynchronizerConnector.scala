@@ -188,7 +188,8 @@ class SynchronizerConnector(
     buildSynchronizerConfig(alias, sequencerConnections).flatMap(ensureDomainRegistered)
 
   /** Moves the participant to the nodes an extra synchronizer was rolled forward to, with a manual
-    * LSU, if it is still on an earlier serial. Otherwise registers the synchronizer.
+    * LSU, if it is still on an earlier serial. Applies the configured sequencers if it is on the
+    * roll-forward's serial or not registered yet, and fails if it is on a later serial.
     */
   private def rollForwardOrRegisterExtraSynchronizer(
       alias: SynchronizerAlias,
@@ -223,12 +224,18 @@ class SynchronizerConnector(
               currentPsid,
               successorPsid,
               Some(upgradeTime),
-              synchronizerConfig(alias, None, newSequencerConnections),
+              synchronizerConfig(alias, Some(successorPsid), newSequencerConnections),
               // A roll-forward replaces a failed LSU, so it can skip the serial of the failed successor.
               // The serial comes from the roll-forward config, which the synchronizer's operators agree on.
               forceFlags = Set(LsuForceFlag.AllowNonConsecutiveSerial),
             )
           } yield logger.info("Manual LSU completed")
+        case Some(currentPsid) if currentPsid.serial > rollForward.newPhysicalSynchronizerSerial =>
+          throw Status.FAILED_PRECONDITION
+            .withDescription(
+              s"Participant is on physical synchronizer id $currentPsid, which is past serial ${rollForward.newPhysicalSynchronizerSerial} of the roll-forward-lsu config for $alias"
+            )
+            .asRuntimeException()
         case _ => ensureExtraSynchronizerRegistered(alias, newSequencerConnections)
       }
     }
