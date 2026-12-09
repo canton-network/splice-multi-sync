@@ -1,0 +1,34 @@
+mediator:
+  resources:
+    limits:
+      memory: "4Gi"
+    requests:
+      cpu: "1"
+      memory: "2Gi"
+participant:
+  enableKeyDownload: false
+  # TODO(splice#7780): enable once bootstrap-dsync passes admin API tokens to the remote participants
+  disableParticipantAdminApiAuth: true
+  resources:
+    limits:
+      memory: "18Gi"
+    requests:
+      cpu: "1"
+      memory: "12Gi"
+syncOperator:
+  # TODO(splice#7780): figure out what resources are needed for the sync operator, and set them here.
+  resources:
+    limits:
+      memory: "1536Mi"
+    requests:
+      cpu: "0.2"
+      memory: "1536Mi"
+sequencer:
+  enableAntiAffinity: false
+  resources:
+    limits:
+      cpu: "3"
+      memory: "4Gi"
+    requests:
+      cpu: "1"
+      memory: "2Gi"

@@ -13,7 +13,7 @@ import com.digitalasset.canton.config.{
 }
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, Port}
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.synchronizer.sequencer.traffic.LsuTrafficState
+import com.digitalasset.canton.synchronizer.sequencer.traffic.TimestampSelector
 import com.digitalasset.canton.topology.Member
 import com.digitalasset.canton.version.ProtocolVersion
 import org.lfdecentralizedtrust.splice.automation.Trigger
@@ -281,11 +281,15 @@ class SyncOperatorLsuIntegrationTest
   private def trafficReport(implicit env: SpliceTestConsoleEnvironment) =
     TrafficReport(syncOperatorBackend.config.trafficReportIntervalLength.asJava)
 
+  // Just before `time`, as the report reads it.
   private def trafficStates(connection: SequencerAdminConnection, time: CantonTimestamp) =
-    LsuTrafficState
-      .fromTrustedByteString(connection.getLsuTrafficControlState(Some(time)).futureValue)
-      .value
-      .membersTraffic
+    connection
+      .listSequencerTrafficControlState(
+        timestampSelector = TimestampSelector.ExactTimestamp(time.immediatePredecessor)
+      )
+      .futureValue
+      .map(state => state.member -> state.state)
+      .toMap
 
   private def trafficState(connection: SequencerAdminConnection, member: Member) =
     connection.lookupSequencerTrafficControlState(member).futureValue

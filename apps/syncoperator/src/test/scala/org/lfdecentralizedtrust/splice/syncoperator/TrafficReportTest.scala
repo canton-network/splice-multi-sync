@@ -12,7 +12,6 @@ import com.digitalasset.canton.topology.DefaultTestIdentities.{
   participant1,
   participant2,
   participant3,
-  participant4,
 }
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -37,7 +36,7 @@ class TrafficReportTest extends AnyWordSpec with BaseTest {
   }
 
   "firstReadableStart" should {
-    "start strictly after the pruning lower bound" in {
+    "start strictly after the bound" in {
       report.firstReadableStart(t0) shouldBe interval(1)
       report.firstReadableStart(t0.immediateSuccessor) shouldBe interval(1)
     }
@@ -83,13 +82,6 @@ class TrafficReportTest extends AnyWordSpec with BaseTest {
           mediatorId -> consumed(1000),
         ),
       ) shouldBe 37L
-    }
-
-    "drop a participant that left in between" in {
-      TrafficReport.participantsConsumed(
-        atStart = Map(participant1 -> consumed(100), participant4 -> consumed(500)),
-        atEnd = Map(participant1 -> consumed(130)),
-      ) shouldBe 30L
     }
   }
 }

@@ -3,8 +3,8 @@
   "id": "",
   "inputs": {
     "allowOfflineAccess": true,
-    "identifier": "https://ledger_api.sv-1.test-stack.canton.network",
-    "name": "Ledger API for SV sv-1 on test-stack (Pulumi managed)",
+    "identifier": "https://ledger_api.sv-1.mock.canton.network",
+    "name": "Ledger API for node sv-1 on test-stack (Pulumi managed)",
     "tokenLifetime": 86400
   },
   "name": "LedgerApisv1",

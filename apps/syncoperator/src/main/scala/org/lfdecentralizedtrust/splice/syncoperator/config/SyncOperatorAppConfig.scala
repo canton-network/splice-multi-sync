@@ -129,7 +129,7 @@ case class SyncOperatorAppBackendConfig(
     // must keep at least that much.
     sequencerPruning: Option[SyncOperatorSequencerPruningConfig] = None,
     override val automation: AutomationConfig = AutomationConfig(),
-    parameters: SpliceParametersConfig = SpliceParametersConfig(batching = BatchingConfig()),
+    parameters: SpliceParametersConfig = SpliceParametersConfig(),
     trafficBalanceReconciliationDelay: NonNegativeFiniteDuration =
       NonNegativeFiniteDuration.ofSeconds(10),
     // Set to false to disable the DB-level exclusive lock that prevents two sync operator instances

@@ -26,6 +26,7 @@ import com.digitalasset.canton.config.RequireTypes.{
   NonNegativeInt,
   NonNegativeLong,
   NonNegativeNumeric,
+  PositiveInt,
 }
 import com.digitalasset.canton.version.ProtocolVersion
 import com.digitalasset.daml.lf.data.Ref.{PackageName, PackageVersion}
@@ -136,15 +137,30 @@ case class ValidatorRollForwardLsuConfig(
     newPhysicalSynchronizerProtocolVersion: ProtocolVersion,
 )
 
+/** The sequencers of an extra synchronizer that has several of them. */
+case class ValidatorExtraSynchronizerSequencersConfig(
+    urls: NonEmptyList[String],
+
+    /** parameter to specify the BFT threshold for the sequencer connections.
+      * If not specified, f + 1 will be used.
+      */
+    threshold: Option[PositiveInt] = None,
+)
+
 // Validators are responsible for establishing connections to domains and so need more information than just a `SynchronizerConfig`
 case class ValidatorExtraSynchronizerConfig(
     alias: SynchronizerAlias,
-    url: String,
-    // Set once the synchronizer has been rolled forward to new nodes, with url pointing at the node
-    // that replaces the sequencer in use. The validator then moves its participant there with a
-    // manual LSU.
+    // The synchronizer's sequencers: url for a single one, sequencers for several. Exactly one of
+    // the two is set.
+    url: Option[String] = None,
+    sequencers: Option[ValidatorExtraSynchronizerSequencersConfig] = None,
+    // Set once the synchronizer has been rolled forward to new nodes, with url or sequencers
+    // pointing at the new sequencers. The validator then moves its participant there with a manual
+    // LSU.
     rollForwardLsu: Option[ValidatorRollForwardLsuConfig] = None,
-)
+) {
+  def sequencerUrls: Seq[String] = url.toList ++ sequencers.toList.flatMap(_.urls.toList)
+}
 
 case class ValidatorSynchronizerConfig(
     global: ValidatorDecentralizedSynchronizerConfig,
@@ -234,6 +250,9 @@ case class ValidatorAppBackendConfig(
     // 24h is chosen to be long enough to avoid a load spike (it's ~86k seconds so assuming it's 1 topology transaction/s on average for 86k validators)
     // but short enough to allow for node downtime and other issues.
     maxVettingDelay: NonNegativeFiniteDuration = NonNegativeFiniteDuration.ofHours(24),
+    // If true, the validator app fails to start if it cannot vet packages during startup.
+    // Otherwise, it logs a warning and continues; the package vetting trigger vets them later.
+    failOnStartupVettingFailure: Boolean = false,
     // `latestPackagesOnly=true` is intended for LocalNet testing only and is not supported in production
     latestPackagesOnly: Boolean = false,
     acsStoreDescriptorUserVersion: Option[Long] = None,
