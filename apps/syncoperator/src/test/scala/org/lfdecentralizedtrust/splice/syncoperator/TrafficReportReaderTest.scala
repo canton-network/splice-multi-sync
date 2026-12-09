@@ -10,9 +10,10 @@ import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, NonNegativeL
 import com.digitalasset.canton.crypto.TestHash
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.sequencing.protocol.TrafficState
+import com.digitalasset.canton.sequencing.traffic.TrafficControlErrors
 import com.digitalasset.canton.synchronizer.sequencer.SequencerPruningStatus
-import com.digitalasset.canton.synchronizer.sequencer.errors.SequencerError
-import com.digitalasset.canton.synchronizer.sequencer.traffic.LsuTrafficState
+import com.digitalasset.canton.synchronizer.sequencer.traffic.TimestampSelector
+import com.digitalasset.canton.synchronizer.sequencer.traffic.TimestampSelector.TimestampSelector
 import com.digitalasset.canton.topology.DefaultTestIdentities.{
   namespace,
   participant1,
@@ -38,45 +39,41 @@ class TrafficReportReaderTest extends AsyncWordSpec with BaseTest {
 
   private def interval(n: Long) = t0.plus(Duration.ofMinutes(10L * n))
 
-  /** A mocked sequencer that has sequenced past exactly the times in `consumed` and `left`. At the
-    * times in `consumed`, participant1 had consumed the given traffic. At the times in `left`, it
-    * is no longer on the synchronizer.
+  /** A mocked sequencer that has sequenced past exactly the times in `consumed`. Just before them,
+    * participant1 had consumed the given traffic. Other readings fail with `refusal`.
     */
   private def mockSequencer(
       consumed: Map[CantonTimestamp, Long],
       pruningLowerBound: CantonTimestamp = CantonTimestamp.Epoch,
-      left: Set[CantonTimestamp] = Set.empty,
+      refusal: CantonTimestamp => Throwable = reading =>
+        ErrorCode.asGrpcError(TrafficControlErrors.RequestedTimestampInTheFuture.Error(reading)),
   ) = {
     val sequencer = mock[SequencerAdminConnection]
     when(sequencer.getSequencerPruningStatus()(any[TraceContext]))
       .thenReturn(
         Future.successful(SequencerPruningStatus(pruningLowerBound, interval(10), Set.empty))
       )
-    when(sequencer.getLsuTrafficControlState(any[Option[CantonTimestamp]])(any[TraceContext]))
-      .thenAnswer { (time: Option[CantonTimestamp]) =>
-        val t = time.value
-        val states = consumed
-          .get(t)
-          .map(bytes =>
-            Map[Member, TrafficState](
-              participant1 -> TrafficState.empty
-                .copy(extraTrafficConsumed = NonNegativeLong.tryCreate(bytes))
+    when(
+      sequencer.listSequencerTrafficControlState(any[Seq[Member]], any[TimestampSelector])(
+        any[TraceContext]
+      )
+    ).thenAnswer { (_: Seq[Member], selector: TimestampSelector) =>
+      val reading = inside(selector) { case TimestampSelector.ExactTimestamp(timestamp) =>
+        timestamp
+      }
+      consumed.get(reading.immediateSuccessor) match {
+        case Some(bytes) =>
+          Future.successful(
+            Seq(
+              SequencerAdminConnection.TrafficState(
+                participant1,
+                TrafficState.empty.copy(extraTrafficConsumed = NonNegativeLong.tryCreate(bytes)),
+              )
             )
           )
-          .orElse(Option.when(left.contains(t))(Map.empty[Member, TrafficState]))
-        states match {
-          case Some(membersTraffic) =>
-            Future.successful(
-              LsuTrafficState(membersTraffic)(
-                LsuTrafficState.protocolVersionRepresentativeFor(testedProtocolVersion)
-              ).toByteString
-            )
-          case None =>
-            Future.failed(
-              ErrorCode.asGrpcError(SequencerError.NotAtUpgradeTimeOrBeyond.Error(t, None))
-            )
-        }
+        case None => Future.failed(refusal(reading))
       }
+    }
     when(sequencer.getPhysicalSynchronizerId()(any[TraceContext]))
       .thenReturn(Future.successful(synchronizerId.toPhysical))
     when(sequencer.listLsuAnnouncements(eqTo(synchronizerId))(any[TraceContext]))
@@ -159,6 +156,14 @@ class TrafficReportReaderTest extends AsyncWordSpec with BaseTest {
       }
     }
 
+    "reject a start whose reading is at the pruning lower bound" in {
+      val sequencer = mockSequencer(
+        Map(interval(2) -> 200, interval(3) -> 260),
+        pruningLowerBound = interval(2).immediatePredecessor,
+      )
+      read(Seq(interval(2)), sequencer).map(_ shouldBe Left(cannotProvide(interval(3))))
+    }
+
     "reject a range the sequencer pruned while reading it" in {
       val sequencer = mockSequencer(Map(interval(1) -> 100, interval(2) -> 130))
       when(sequencer.getSequencerPruningStatus()(any[TraceContext]))
@@ -173,17 +178,23 @@ class TrafficReportReaderTest extends AsyncWordSpec with BaseTest {
 
     "read the interval that spans an upgrade from both sequencers" in {
       // The current sequencer's counters freeze at the upgrade. The successor takes them over, but
-      // not the history before it, so its reading before the upgrade is wrong.
+      // not the history before it, so it refuses readings before the upgrade.
       val current = mockSequencer(Map(interval(1) -> 100, interval(2) -> 100))
-      val successor = mockSequencer(Map(interval(1) -> 0, interval(2) -> 150))
+      val successor = mockSequencer(Map(interval(2) -> 150))
       announceUpgrade(current, NonNegativeInt.zero, upgradeTime = interval(1).plusSeconds(300))
       read(Seq(interval(1)), current, Some(successor))
         .map(_ shouldBe Right(Seq(ok(1, 50))))
     }
 
-    "drop the traffic of a participant that left during an interval" in {
-      val sequencer = mockSequencer(Map(interval(0) -> 100), left = Set(interval(1)))
-      read(Seq(interval(0)), sequencer).map(_ shouldBe Right(Seq(ok(0, 0))))
+    "reject the interval that spans an upgrade until the successor took over the counters" in {
+      val current = mockSequencer(Map(interval(1) -> 100, interval(2) -> 100))
+      val successor = mockSequencer(
+        Map.empty,
+        refusal = _ => ErrorCode.asGrpcError(TrafficControlErrors.LsuTrafficNotInitialized.Error()),
+      )
+      announceUpgrade(current, NonNegativeInt.zero, upgradeTime = interval(1).plusSeconds(300))
+      read(Seq(interval(1)), current, Some(successor))
+        .map(_ shouldBe Left(notOver(interval(1), interval(2))))
     }
 
     "reject a range the successor pruned" in {
@@ -195,8 +206,7 @@ class TrafficReportReaderTest extends AsyncWordSpec with BaseTest {
     }
 
     "reject the interval that spans the upgrade once the successor is the current sequencer" in {
-      val current =
-        mockSequencer(Map(interval(1) -> 0, interval(2) -> 150, interval(3) -> 170))
+      val current = mockSequencer(Map(interval(2) -> 150, interval(3) -> 170))
       announceUpgrade(current, NonNegativeInt.one, upgradeTime = interval(1).plusSeconds(300))
       for {
         spanning <- read(Seq(interval(1), interval(2)), current)

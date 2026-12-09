@@ -7,7 +7,7 @@ import com.digitalasset.canton.SynchronizerAlias
 import com.digitalasset.canton.config.{NonNegativeDuration, PositiveFiniteDuration}
 import com.digitalasset.canton.config.RequireTypes.{NonNegativeLong, PositiveInt}
 import com.digitalasset.canton.data.CantonTimestamp
-import com.digitalasset.canton.synchronizer.sequencer.traffic.LsuTrafficState
+import com.digitalasset.canton.synchronizer.sequencer.traffic.TimestampSelector
 import com.digitalasset.canton.time.PositiveFiniteDuration as InternalPositiveFiniteDuration
 import com.digitalasset.canton.topology.{Member, ParticipantId}
 import com.digitalasset.canton.topology.admin.grpc.TopologyStoreId
@@ -212,11 +212,15 @@ class SyncOperatorIntegrationTest extends IntegrationTest with TriggerTestUtil {
   private def trafficReport(implicit env: SpliceTestConsoleEnvironment) =
     TrafficReport(syncOperatorBackend.config.trafficReportIntervalLength.asJava)
 
+  // Just before `time`, as the report reads it.
   private def trafficStates(time: CantonTimestamp)(implicit env: SpliceTestConsoleEnvironment) =
-    LsuTrafficState
-      .fromTrustedByteString(sequencer.getLsuTrafficControlState(Some(time)).futureValue)
-      .value
-      .membersTraffic
+    sequencer
+      .listSequencerTrafficControlState(
+        timestampSelector = TimestampSelector.ExactTimestamp(time.immediatePredecessor)
+      )
+      .futureValue
+      .map(state => state.member -> state.state)
+      .toMap
 
   private def reportedInterval(start: CantonTimestamp)(implicit
       env: SpliceTestConsoleEnvironment

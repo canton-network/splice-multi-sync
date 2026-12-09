@@ -3,12 +3,11 @@
 
 package org.lfdecentralizedtrust.splice.syncoperator
 
-import cats.syntax.either.*
 import com.digitalasset.base.error.utils.ErrorDetails
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.sequencing.protocol.TrafficState
-import com.digitalasset.canton.synchronizer.sequencer.errors.SequencerError
-import com.digitalasset.canton.synchronizer.sequencer.traffic.LsuTrafficState
+import com.digitalasset.canton.sequencing.traffic.TrafficControlErrors
+import com.digitalasset.canton.synchronizer.sequencer.traffic.TimestampSelector
 import com.digitalasset.canton.topology.{Member, SynchronizerId}
 import com.digitalasset.canton.tracing.TraceContext
 import io.grpc.StatusRuntimeException
@@ -23,8 +22,8 @@ import org.lfdecentralizedtrust.splice.syncoperator.TrafficReportReader.{
 import java.time.ZoneOffset
 import scala.concurrent.{ExecutionContext, Future}
 
-/** Reads every participant's cumulative consumed traffic from the sequencer's traffic journal at
-  * both ends of each interval of the traffic report.
+/** Reads every participant's cumulative consumed traffic from the sequencer's traffic journal just
+  * before both ends of each interval of the traffic report.
   * ReconcileDedicatedSynchronizerParametersTrigger keeps the base rate at zero, so extra traffic is
   * all of it, the difference is exactly what the interval charged, and it is the same on every
   * sequencer.
@@ -83,7 +82,11 @@ class TrafficReportReader(
       first: CantonTimestamp,
   )(implicit tc: TraceContext): Future[Option[String]] =
     sequencer.getSequencerPruningStatus().map { pruningStatus =>
-      val bound = from.fold(pruningStatus.lowerBound)(_.max(pruningStatus.lowerBound))
+      // The sequencer refuses readings at or before its pruning lower bound, and before the
+      // upgrade to it. A start is read a microsecond before it, so the start must come after the
+      // microsecond that follows the lower bound, and after the upgrade.
+      val afterPruned = pruningStatus.lowerBound.immediateSuccessor
+      val bound = from.fold(afterPruned)(_.max(afterPruned))
       Option.when(first <= bound)(cannotProvide(report.firstReadableStart(bound)))
     }
 
@@ -151,29 +154,24 @@ class TrafficReportReader(
     }
 
   /** Every member's traffic state from just before `time`, or None while the sequencer has not
-    * sequenced past `time` yet.
+    * sequenced past `time` yet. A reading includes the traffic consumed at its timestamp, so the
+    * report reads a microsecond earlier to count that traffic in the interval that starts at
+    * `time`. Members that left are still read, with their traffic from when they left.
     */
   private def readTrafficStates(upgrades: UpgradeTimes, time: CantonTimestamp)(implicit
       tc: TraceContext
   ): Future[Option[Map[Member, TrafficState]]] =
     successorAt(upgrades, time)
       .getOrElse(current)
-      .getLsuTrafficControlState(Some(time))
-      .map(bytes =>
-        Some(
-          LsuTrafficState
-            .fromTrustedByteString(bytes)
-            .valueOr(error =>
-              throw new IllegalStateException(
-                s"Failed to parse the traffic states at $time: $error"
-              )
-            )
-            .membersTraffic
-        )
+      .listSequencerTrafficControlState(
+        timestampSelector = TimestampSelector.ExactTimestamp(time.immediatePredecessor)
       )
+      .map(states => Some(states.map(state => state.member -> state.state).toMap))
       .recover {
+        // A successor that has not taken over the counters yet has not sequenced anything either.
         case e: StatusRuntimeException
-            if ErrorDetails.matches(e, SequencerError.NotAtUpgradeTimeOrBeyond) =>
+            if ErrorDetails.matches(e, TrafficControlErrors.RequestedTimestampInTheFuture) ||
+              ErrorDetails.matches(e, TrafficControlErrors.LsuTrafficNotInitialized) =>
           None
       }
 

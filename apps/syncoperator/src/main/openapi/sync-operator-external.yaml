@@ -25,8 +25,7 @@ paths:
         not over yet, the sequencer has not sequenced past its end yet, the sequencer pruned it, or
         it predates the upgrade to the current sequencer. The error says which part of the range to
         request instead.
-        A participant that leaves the synchronizer during an interval isn't counted in it, because
-        the sequencer no longer reports its traffic.
+        A participant that leaves the synchronizer is counted up to when it left.
       tags: [sync_operator]
       x-jvm-package: external.sync_operator
       operationId: "getTrafficReport"

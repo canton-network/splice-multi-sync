@@ -20,11 +20,9 @@ final case class TrafficReport(intervalLength: Duration) {
   def alignDown(time: CantonTimestamp): CantonTimestamp =
     CantonTimestamp.assertFromLong(time.toMicros - Math.floorMod(time.toMicros, intervalMicros))
 
-  /** The first interval that starts after the sequencer's pruning lower bound. Pruning keeps only
-    * each member's latest journal row up to that bound, so readings at or before it are wrong.
-    */
-  def firstReadableStart(pruningLowerBound: CantonTimestamp): CantonTimestamp =
-    alignDown(pruningLowerBound).plus(intervalLength)
+  /** The first interval that starts after `bound`, the last start the sequencer can't serve. */
+  def firstReadableStart(bound: CantonTimestamp): CantonTimestamp =
+    alignDown(bound).plus(intervalLength)
 
   /** The first page of the intervals in `[start, end)`, if both are aligned. */
   def page(start: CantonTimestamp, end: CantonTimestamp): Either[String, Page] =
@@ -44,9 +42,8 @@ object TrafficReport {
   val PageSize: Int = 100
 
   /** The traffic charged to participants between two readings of the sequencer's traffic states.
-    * A participant without a reading at the start joined since then and counts from zero. One
-    * without a reading at the end left since then and isn't counted: the sequencer no longer
-    * lists it, so its traffic up to when it left can't be read.
+    * A participant without a reading at the start joined since then and counts from zero. The
+    * sequencer still lists a participant that left, with its traffic from when it left.
     */
   def participantsConsumed(
       atStart: Map[Member, TrafficState],
