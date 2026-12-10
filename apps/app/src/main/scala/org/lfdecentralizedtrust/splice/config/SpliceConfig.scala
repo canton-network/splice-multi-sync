@@ -16,6 +16,7 @@ import org.lfdecentralizedtrust.splice.scan.config.{
   AnalyzableTimeWindowConfig,
   BulkStorageBackfillingConfig,
   BulkStorageConfig,
+  UpdateHistoryLoadConfig,
   CantonBftPeerConfig,
   MediatorVerdictIngestionConfig,
   ScanAppBackendConfig,
@@ -82,6 +83,7 @@ import com.digitalasset.canton.config.NonNegativeFiniteDurationAccess.*
 import com.digitalasset.canton.config.PositiveFiniteDurationAccess.*
 import com.digitalasset.canton.config.{PerClientIpRateLimitConfig as _, RateLimitersConfig as _, *}
 import com.digitalasset.canton.config.RequireTypes.NonNegativeNumeric
+import com.digitalasset.canton.crypto.SignatureFormat
 import com.digitalasset.canton.discard.Implicits.DiscardOps
 import com.digitalasset.canton.logging.{ErrorLoggingContext, NamedLoggerFactory, TracedLogger}
 import com.digitalasset.canton.participant.config.RemoteParticipantConfig
@@ -595,15 +597,34 @@ object SpliceConfig {
       deriveReader[TokenStandardConfig.SettlementConfig]
     implicit val bulkStorageBackfillingConfigReader: ConfigReader[BulkStorageBackfillingConfig] =
       deriveReader[BulkStorageBackfillingConfig]
+    implicit val updateHistoryLoadConfigReader: ConfigReader[UpdateHistoryLoadConfig] =
+      deriveReader[UpdateHistoryLoadConfig]
     implicit val bulkStorageConfigReader: ConfigReader[BulkStorageConfig] =
       deriveReader[BulkStorageConfig].emap { conf =>
-        Either.cond(
-          conf.dbReadChunkSize > 0,
-          conf,
-          ConfigValidationFailed(
-            s"dbReadChunkSize must be positive, but was ${conf.dbReadChunkSize}"
-          ),
-        )
+        NonEmpty
+          .from(
+            Seq(
+              Option.when(conf.dbReadChunkSize <= 0)(
+                s"dbReadChunkSize must be positive, but was ${conf.dbReadChunkSize}"
+              ),
+              // Only bulk storage with both buckets loads update history.
+              Option.when(
+                conf.updateHistoryLoad.enabled && (conf.staging.isEmpty || conf.committed.isEmpty)
+              )(
+                "update-history-load.enabled needs both the staging and the committed bucket of bulk storage"
+              ),
+              // A joining Scan's own segments start after its history
+              // start, so the earlier ones come only from its peers, and
+              // update history backfilling from peers is off with the load.
+              // On an SV with history from genesis, backfilling copies
+              // nothing.
+              Option.when(conf.updateHistoryLoad.enabled && !conf.backfilling.enabled)(
+                "update-history-load.enabled needs backfilling.enabled, to copy the update history before this Scan's own segments from peers"
+              ),
+            ).flatten
+          )
+          .map(failures => ConfigValidationFailed(failures.mkString("\n")))
+          .toLeft(conf)
       }
     implicit val S3ConfigReader: ConfigReader[S3Config] =
       deriveReader[S3Config]
@@ -749,6 +770,23 @@ object SpliceConfig {
       deriveReader[BftOrdererLimits]
     implicit val synchronizerLimitsReader: ConfigReader[SynchronizerLimits] =
       deriveReader[SynchronizerLimits]
+    implicit val staticSynchronizerParametersOverridesReader
+        : ConfigReader[StaticSynchronizerParametersOverrides] = {
+      import cantonConfigReaders.Crypto.*
+      import com.digitalasset.nonempty.NonEmptyUtil.instances.*
+      @nowarn("msg=Raw in object SignatureFormat is deprecated")
+      implicit val signatureFormatReader: ConfigReader[SignatureFormat] =
+        deriveEnumerationReader[SignatureFormat]
+      // A mistyped key would otherwise silently leave the parameter at its default.
+      implicit val hint: ProductHint[StaticSynchronizerParametersOverrides] =
+        ProductHint[StaticSynchronizerParametersOverrides](allowUnknownKeys = false)
+      deriveReader[StaticSynchronizerParametersOverrides].emap { overrides =>
+        overrides
+          .validate(SvSynchronizerNodeConfig.staticParametersCryptoConfig)
+          .leftMap(ConfigValidationFailed(_))
+          .map(_ => overrides)
+      }
+    }
     implicit val svSynchronizerNodeConfig: ConfigReader[SvSynchronizerNodeConfig] =
       deriveReader[SvSynchronizerNodeConfig]
     implicit val svSynchronizerNodesConfig: ConfigReader[SvSynchronizerNodesConfig] =
@@ -1297,6 +1335,8 @@ object SpliceConfig {
       deriveWriter[TokenStandardConfig.SettlementConfig]
     implicit val bulkStorageBackfillingConfigWriter: ConfigWriter[BulkStorageBackfillingConfig] =
       deriveWriter[BulkStorageBackfillingConfig]
+    implicit val updateHistoryLoadConfigWriter: ConfigWriter[UpdateHistoryLoadConfig] =
+      deriveWriter[UpdateHistoryLoadConfig]
     implicit val BulkStorageConfigWriter: ConfigWriter[BulkStorageConfig] =
       deriveWriter[BulkStorageConfig]
     implicit val S3ConfigWriter: ConfigWriter[S3Config] =
@@ -1398,6 +1438,15 @@ object SpliceConfig {
       deriveWriter[BftOrdererLimits]
     implicit val synchronizerLimitsWriter: ConfigWriter[SynchronizerLimits] =
       deriveWriter[SynchronizerLimits]
+    implicit val staticSynchronizerParametersOverridesWriter
+        : ConfigWriter[StaticSynchronizerParametersOverrides] = {
+      import writers.Crypto.*
+      import com.digitalasset.nonempty.NonEmptyUtil.instances.*
+      @nowarn("msg=Raw in object SignatureFormat is deprecated")
+      implicit val signatureFormatWriter: ConfigWriter[SignatureFormat] =
+        deriveEnumerationWriter[SignatureFormat]
+      deriveWriter[StaticSynchronizerParametersOverrides]
+    }
     implicit val svSynchronizerNodeConfig: ConfigWriter[SvSynchronizerNodeConfig] =
       deriveWriter[SvSynchronizerNodeConfig]
     implicit val svSynchronizerNodesConfig: ConfigWriter[SvSynchronizerNodesConfig] =
