@@ -370,7 +370,9 @@ lazy val `splice-api-token-metadata-v1-daml`: Project =
         baseDirectory.value / "openapi-ts-client" / "package.json"
       ),
       npmInstall := BuildCommon.npmInstallTask.value,
-      npmRootDir := baseDirectory.value / "openapi-ts-client",
+      // The client is not an npm workspace: token-standard/generated-packages.json lists it and
+      // the install in token-standard compiles and links it.
+      npmRootDir := baseDirectory.value / "..",
     )
 
 lazy val `splice-api-token-holding-v1-daml` =
@@ -739,10 +741,15 @@ lazy val `token-standard-cli` =
         ),
       ),
       npmInstallDeps := Seq(
-        baseDirectory.value / "package.json"
+        baseDirectory.value / "package.json",
+        baseDirectory.value / ".." / "package.json",
+        baseDirectory.value / ".." / "generated-packages.json",
+        (ThisBuild / baseDirectory).value / "apps" / "scripts" / "link-generated-packages.mjs",
       ) ++ damlTsCodegen.value ++ (`splice-api-token-metadata-v1-daml` / Compile / npmInstall).value,
       npmInstall := BuildCommon.npmInstallTask.value,
-      npmRootDir := baseDirectory.value,
+      // Install from the workspace root: an install started in the cli workspace skips the
+      // root's own dependencies, which the generated OpenAPI clients need.
+      npmRootDir := baseDirectory.value / "..",
       npmTest := {
         val log = streams.value.log
         (Test / compile).value
@@ -751,7 +758,7 @@ lazy val `token-standard-cli` =
           Seq("npm", "run", "test:sbt"),
           log,
           None,
-          Some(npmRootDir.value),
+          Some(baseDirectory.value),
         )
       },
       npmFix := {
@@ -761,7 +768,7 @@ lazy val `token-standard-cli` =
           Seq("npm", "run", "fix"),
           log,
           None,
-          Some(npmRootDir.value),
+          Some(baseDirectory.value),
         )
       },
       npmLint := {
@@ -771,7 +778,7 @@ lazy val `token-standard-cli` =
           Seq("npm", "run", "check"),
           log,
           None,
-          Some(npmRootDir.value),
+          Some(baseDirectory.value),
         )
       },
       Compile / compile := {
@@ -801,8 +808,12 @@ lazy val `party-allocator` =
           false,
         ),
       ),
+      // The generated OpenAPI client is not an npm dependency: generated-packages.json lists it and
+      // the install links it. The token-standard install compiles it and provides its dependencies.
       npmInstallDeps := Seq(
-        baseDirectory.value / "package.json"
+        baseDirectory.value / "package.json",
+        baseDirectory.value / "generated-packages.json",
+        (ThisBuild / baseDirectory).value / "apps" / "scripts" / "link-generated-packages.mjs",
       ) ++ (`token-standard-cli` / Compile / npmInstall).value,
       npmInstall := BuildCommon.npmInstallTask.value,
       npmRootDir := baseDirectory.value,
@@ -2579,8 +2590,17 @@ updateTestConfigForParallelRuns := {
     ).exists(name.contains)
   def isDockerComposeBasedTest(name: String): Boolean =
     name contains "DockerCompose"
+  // Bulk storage tests that need neither S3 nor Canton
+  val bulkStorageTestsWithoutS3 = Seq(
+    "BulkStorageBackfillingTest",
+    "BulkStorageUpdateDecoderTest",
+    "BulkStorageWritersGateTest",
+    "UpdateHistoryLoadFromBulkStorageTest",
+  )
+  def isBulkStorageTestWithS3(name: String): Boolean =
+    name.contains("BulkStorage") && !bulkStorageTestsWithoutS3.exists(t => name.endsWith(s".$t"))
   def isWithDockerWithoutCantonTest(name: String): Boolean =
-    name.contains("LocalNet") || name.contains("BulkStorage") || name.contains("S3Upload")
+    name.contains("LocalNet") || isBulkStorageTestWithS3(name) || name.contains("S3Upload")
   def isWithDockerWithSimtimeCantonTest(name: String): Boolean =
     Seq("ScanTimeBasedIntegrationTest", "ScanNewNetworkBackfillingTimeBasedIntegrationTest")
       .exists(name.contains)
