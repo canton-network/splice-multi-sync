@@ -37,7 +37,9 @@ abstract class SequencerPruningTriggerBase(retentionPeriod: NonNegativeFiniteDur
       tc: TraceContext
   ): Future[Boolean]
 
-  private val pruningMetrics = new SequencerPruningMetrics(context.metricsFactory)
+  protected val pruningMetrics = new SequencerPruningMetrics(context.metricsFactory)
+
+  pruningMetrics.retentionHours.updateValue(retentionPeriod.asJava.toHours)
 
   override def performWorkIfAvailable()(implicit traceContext: TraceContext): Future[Boolean] =
     for {

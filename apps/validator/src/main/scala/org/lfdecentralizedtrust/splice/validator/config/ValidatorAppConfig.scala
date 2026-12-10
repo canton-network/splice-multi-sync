@@ -81,7 +81,6 @@ final case class BuyExtraTrafficConfig(
       * This is used to set the deadline for grpc calls to the participant.
       * If the call takes longer than this, it will be cancelled and retried.
       * This is only intended for testing purposes.
-      * TODO(DACH-NY/canton-network-node#11501) block and unblock submissions on domain reconnect
       */
     grpcDeadline: Option[NonNegativeFiniteDuration] = None,
 )
@@ -90,7 +89,10 @@ case class ValidatorDecentralizedSynchronizerConfig(
     alias: SynchronizerAlias,
     /** An optional statically specified URL for a sequencer to use to connect to the domain.
       * By default (when a URL is not specified), the list of sequencer URLs will be read from Scan.
+      * Deprecated for non-SV validators;
+      * use `trustedSynchronizerConfig` with a single SV name and threshold 1 instead.
       */
+    // TODO(#8730) remove completely for 0.12.0
     url: Option[String] = None,
     buyExtraTraffic: BuyExtraTrafficConfig = BuyExtraTrafficConfig(),
 
@@ -256,6 +258,7 @@ case class ValidatorAppBackendConfig(
     // `latestPackagesOnly=true` is intended for LocalNet testing only and is not supported in production
     latestPackagesOnly: Boolean = false,
     acsStoreDescriptorUserVersion: Option[Long] = None,
+    partyToParticipantStoreDescriptorUserVersion: Option[Long] = None,
     additionalPackagesToUnvet: Map[PackageName, Set[PackageVersion]] = Map.empty,
     // Set to false to disable the DB-level exclusive lock that prevents two validator instances
     // from running concurrently against the same database.  Only disable for migration scenarios
