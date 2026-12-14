@@ -103,7 +103,8 @@ case class SyncOperatorTrafficControlConfig(
 )
 
 /** Prunes the sequencer's data older than `retentionPeriod`, every `pruningInterval`, disabling the
-  * participants that have not caught up that far.
+  * participants that have not caught up that far, including those the operator runs. A sequencer
+  * or mediator that has not caught up, on any node, fails the prune instead.
   */
 final case class SyncOperatorSequencerPruningConfig(
     pruningInterval: NonNegativeFiniteDuration,

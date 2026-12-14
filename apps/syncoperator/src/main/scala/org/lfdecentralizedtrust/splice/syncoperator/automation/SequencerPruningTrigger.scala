@@ -32,7 +32,12 @@ class SequencerPruningTrigger(
       tc: TraceContext
   ): Future[SequencerAdminConnection] = synchronizerNodeService.sequencerAdminConnection()
 
-  /** The operator runs every node but the participants. */
+  /** The operator runs every node but the participants, so a lagging sequencer or mediator fails
+    * the prune and a lagging participant is disabled.
+    */
+  // TODO(canton-network/splice-multi-sync#87) Revisit: on a multi-node synchronizer another
+  // node that lags stops this node's pruning, and a participant the operator runs is disabled
+  // like any other.
   override protected def ownMembers(members: Seq[Member])(implicit
       tc: TraceContext
   ): Future[Seq[Member]] =

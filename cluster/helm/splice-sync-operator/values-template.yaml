@@ -28,7 +28,8 @@ persistence:
 #    postgresPassword: ""
 
 # Prunes the sequencer's data older than retentionPeriod, every pruningInterval (optional).
-# Participants offline for longer than retentionPeriod are disabled.
+# Participants offline for longer than retentionPeriod are disabled, including ones the operator
+# runs. A sequencer or mediator that lags that long, on any node, stops pruning instead.
 # sequencerPruningConfig:
 #   enabled: true
 #   pruningInterval: "1h"
