@@ -175,6 +175,8 @@ class SyncOperatorIntegrationTest extends IntegrationTest with TriggerTestUtil {
     "report the traffic charged to participants per 10-minute interval" in { implicit env =>
       val bob = bobValidatorBackend.participantClientWithAdminToken
 
+      // The interval before the one now falls in, so it is already over and the test does not
+      // wait for it to end.
       val last =
         trafficReport.alignDown(env.environment.clock.now).minus(trafficReport.intervalLength)
       val end = last.plus(trafficReport.intervalLength)
