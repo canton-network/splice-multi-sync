@@ -1,6 +1,6 @@
 // Copyright © Splice contributors
 
-package org.lfdecentralizedtrust.splice.sv.automation.singlesv
+package org.lfdecentralizedtrust.splice.automation
 
 import com.daml.metrics.api.{MetricInfo, MetricName, MetricsContext}
 import com.daml.metrics.api.MetricHandle.{Gauge, LabeledMetricsFactory, Timer}
