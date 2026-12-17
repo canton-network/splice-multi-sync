@@ -14,8 +14,6 @@ import { SingleSvConfiguration } from './singleSvConfig';
 import { DecentralizedSynchronizerNode } from './synchronizer/decentralizedSynchronizerNode';
 import { SynchronizerNodes } from './synchronizer/synchronizerNodes';
 
-// The values of a synchronizer node (sequencer and mediator) of this namespace, as the SV and sync operator charts take
-// them.
 export function localSynchronizerNodeValues(
   node: DecentralizedSynchronizerNode,
   nodeConfig: MigrationInfo,
