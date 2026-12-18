@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0
+// Copyright © Splice contributors
 import { Stack } from '@pulumi/pulumi/automation';
 import { awaitAllOrThrowAllExceptions, ensureStackSettingsAreUpToDate } from '../pulumi';
 import { runSvCantonForAllMigrations, runSvCantonForDsyncForAllMigrations } from './pulumi';

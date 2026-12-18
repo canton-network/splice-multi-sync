@@ -1,5 +1,4 @@
-// Copyright (c) 2024 Digital Asset (Switzerland) GmbH and/or its affiliates. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0
+// Copyright © Splice contributors
 import { dsyncNameByNodeName } from '../config/dsyncNodes';
 import { ClusterBasename } from '../config/gcpConfig';
 import { auth0Config } from './config';

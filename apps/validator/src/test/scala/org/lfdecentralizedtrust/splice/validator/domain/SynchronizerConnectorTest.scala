@@ -3,8 +3,8 @@
 
 package org.lfdecentralizedtrust.splice.validator.domain
 
-import com.digitalasset.canton.{BaseTest, SequencerAlias}
-import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
+import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, Port, PositiveInt}
+import com.digitalasset.canton.config.{DbConfig, FullClientConfig}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.participant.synchronizer.SynchronizerConnectionConfig
 import com.digitalasset.canton.sequencing.{
@@ -15,8 +15,16 @@ import com.digitalasset.canton.sequencing.{
   SubmissionRequestAmplification,
   SubscriptionLivenessLimits,
 }
-import com.digitalasset.canton.time.NonNegativeFiniteDuration
-import com.digitalasset.canton.topology.{SequencerId, UniqueIdentifier}
+import com.digitalasset.canton.time.{NonNegativeFiniteDuration, SimClock}
+import com.digitalasset.canton.topology.{
+  PhysicalSynchronizerId,
+  SequencerId,
+  SynchronizerId,
+  UniqueIdentifier,
+}
+import com.digitalasset.canton.tracing.TraceContext
+import com.digitalasset.canton.version.ProtocolVersion
+import com.digitalasset.canton.{BaseTest, HasExecutionContext, SequencerAlias, SynchronizerAlias}
 import com.digitalasset.nonempty.NonEmpty
 import org.lfdecentralizedtrust.splice.auth.AuthConfig
 import org.lfdecentralizedtrust.splice.config.{
@@ -132,6 +140,89 @@ class SynchronizerConnectorTest
     }
   }
 
+  "ensureDecentralizedSynchronizerRegisteredAndConnectedWithCurrentConfig" should {
+    "take the sequencers and the physical synchronizer id of the config from one lookup" in {
+      val alias = SynchronizerAlias.tryCreate("global")
+      val synchronizerId = SynchronizerId(UniqueIdentifier.tryFromProtoPrimitive("global::test"))
+      val serials = 1 to 3
+      def sequencerOfSerial(serial: Int) =
+        SequencerId(UniqueIdentifier.tryFromProtoPrimitive(s"seq::serial$serial"))
+
+      val participant = mock[ParticipantAdminConnection]
+      val lookups = new AtomicInteger(0)
+      when(participant.lookupPhysicalSynchronizerId(eqTo(alias))(any[TraceContext]))
+        .thenAnswer { (_: SynchronizerAlias) =>
+          val serial = lookups.incrementAndGet()
+          Future.successful(
+            Some(
+              PhysicalSynchronizerId(
+                synchronizerId,
+                NonNegativeInt.tryCreate(serial),
+                ProtocolVersion.latest,
+              )
+            )
+          )
+        }
+      when(
+        participant.ensureSynchronizerRegisteredAndConnected(
+          any[SynchronizerConnectionConfig],
+          any[Boolean],
+          any[Boolean],
+          any[RetryFor],
+        )(any[TraceContext])
+      ).thenReturn(Future.unit)
+
+      val scan = mock[BftScanConnection]
+      when(scan.listDsoSequencers()(any[TraceContext])).thenReturn(
+        Future.successful(
+          Seq(
+            DomainSequencers(
+              synchronizerId,
+              serials.map(serial =>
+                DsoSequencer(
+                  serial.toLong,
+                  sequencerOfSerial(serial),
+                  s"http://sequencer-serial$serial:5108",
+                  "sv1",
+                  CantonTimestamp.Epoch.toInstant,
+                )
+              ),
+            )
+          )
+        )
+      )
+      when(scan.getAmuletRulesDomain).thenReturn(() => _ => Future.successful(synchronizerId))
+
+      new SynchronizerConnector(
+        validatorConfig(alias),
+        participant,
+        scan,
+        testRetryProvider,
+        loggerFactory,
+      )
+        .ensureDecentralizedSynchronizerRegisteredAndConnectedWithCurrentConfig(
+          new SimClock(now, loggerFactory)
+        )
+        .futureValue
+
+      val registered: ArgumentCaptor[SynchronizerConnectionConfig] =
+        ArgumentCaptor.forClass(classOf[SynchronizerConnectionConfig])
+      verify(participant).ensureSynchronizerRegisteredAndConnected(
+        registered.capture(),
+        any[Boolean],
+        any[Boolean],
+        any[RetryFor],
+      )(any[TraceContext])
+      val configSerial = registered.getValue.psid.map(_.serial.unwrap)
+      val sequencerIds =
+        registered.getValue.sequencerConnections.connections.forgetNE.flatMap(_.sequencerId)
+      withClue(s"config psid serial $configSerial") {
+        sequencerIds shouldBe configSerial.toList.map(sequencerOfSerial)
+      }
+    }
+  }
+
+
   "extraSequencerConnections" should {
     val amplificationPatience = NonNegativeFiniteDuration.tryOfSeconds(10)
 
@@ -184,5 +275,25 @@ class SynchronizerConnectorTest
     "reject an invalid url" in {
       extraSequencerConnections("http://sequencer1:5008", "sequencer2") shouldBe a[Left[?, ?]]
     }
+  }
+
+  private def validatorConfig(alias: SynchronizerAlias): ValidatorAppBackendConfig = {
+    val client = ClientConfigWithAuth(
+      FullClientConfig(port = Port.tryCreate(5001)),
+      AuthTokenSourceConfig.None(),
+    )
+    ValidatorAppBackendConfig(
+      storage = DbConfig.Postgres(ConfigFactory.empty()),
+      ledgerApiUser = "validator",
+      validatorPartyHint = None,
+      validatorWalletUsers = Seq.empty,
+      auth = AuthConfig.Hs256Unsafe("audience", "secret"),
+      appInstances = Map.empty,
+      participantClient = ParticipantClientConfig(client, client),
+      scanClient = BftScanClientConfig.TrustSingle(Uri("http://scan:5012")),
+      domains = ValidatorSynchronizerConfig(ValidatorDecentralizedSynchronizerConfig(alias)),
+      onboarding = None,
+      contactPoint = "",
+    )
   }
 }

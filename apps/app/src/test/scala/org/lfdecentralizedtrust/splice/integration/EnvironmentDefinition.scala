@@ -22,8 +22,8 @@ import com.typesafe.config.ConfigFactory
 import monocle.macros.syntax.lens.*
 import org.lfdecentralizedtrust.splice.config.{ConfigTransforms, SpliceConfig}
 import org.lfdecentralizedtrust.splice.console.{
-  AppBackendReference,
   AppReference,
+  NodeBackendReference,
   ParticipantClientReference,
   SvAppBackendReference,
   ValidatorAppBackendReference,
@@ -721,7 +721,7 @@ object EnvironmentDefinition extends CommonAppInstanceReferences {
     * can be added after the SV onboarding triggers gave up waiting for it (DACH-NY/cn-test-failures#12414).
     */
   // TODO(#9051): Start all nodes concurrently again once concurrent BFT sequencer onboarding is reliable.
-  def startNodes(nodes: Seq[AppBackendReference], startSvsSequentially: Boolean = false): Unit = {
+  def startNodes(nodes: Seq[NodeBackendReference], startSvsSequentially: Boolean = false): Unit = {
     val svNodes = nodes
       .collect {
         case sv: SvAppBackendReference

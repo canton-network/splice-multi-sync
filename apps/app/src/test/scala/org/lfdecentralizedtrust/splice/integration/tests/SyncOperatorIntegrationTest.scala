@@ -27,6 +27,7 @@ import org.lfdecentralizedtrust.splice.syncoperator.TrafficReport
 import org.lfdecentralizedtrust.splice.syncoperator.automation.UnlimitedTrafficTrigger
 import org.lfdecentralizedtrust.splice.syncoperator.automation.UnlimitedTrafficTrigger.UnlimitedTraffic
 import org.lfdecentralizedtrust.splice.syncoperator.config.SyncOperatorTrafficControlConfig
+import org.lfdecentralizedtrust.splice.util.TriggerTestUtil
 
 import scala.concurrent.duration.DurationInt
 
@@ -127,8 +128,8 @@ class SyncOperatorIntegrationTest extends IntegrationTest with TriggerTestUtil {
               .futureValue
               .map(_.mapping.participantId) should contain(bob.id)
           }
-          trigger.runOnce().futureValue shouldBe true
-          trigger.runOnce().futureValue shouldBe false
+          runUntilTaskSucceeds(trigger)
+          runExpectingNoTask(trigger)
         } finally {
           trigger.resume()
         }
@@ -143,7 +144,7 @@ class SyncOperatorIntegrationTest extends IntegrationTest with TriggerTestUtil {
         trigger.pause().futureValue
         try {
           eventually() {
-            trigger.runOnce().futureValue shouldBe false
+            runExpectingNoTask(trigger)
           }
         } finally {
           trigger.resume()

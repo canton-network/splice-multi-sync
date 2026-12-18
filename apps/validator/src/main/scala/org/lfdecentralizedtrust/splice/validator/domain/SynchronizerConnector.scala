@@ -11,6 +11,7 @@ import com.digitalasset.canton.config.RequireTypes.{NonNegativeInt, PositiveInt}
 import com.digitalasset.canton.config.SynchronizerTimeTrackerConfig
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.logging.{NamedLoggerFactory, NamedLogging}
+import com.digitalasset.canton.participant.admin.data.LsuForceFlag
 import com.digitalasset.canton.participant.synchronizer.SynchronizerConnectionConfig
 import com.digitalasset.canton.sequencing.{
   GrpcSequencerConnection,
@@ -137,6 +138,17 @@ class SynchronizerConnector(
     }
   }
 
+  private def psidForSync(alias: SynchronizerAlias)(implicit
+      tc: TraceContext
+  ): Future[Option[PhysicalSynchronizerId]] =
+    retryProvider.getValueWithRetries(
+      RetryFor.WaitingOnInitDependency,
+      "participant_physical_synchronizer_id",
+      s"physical synchronizer id for $alias",
+      participantAdminConnection.lookupPhysicalSynchronizerId(alias),
+      logger,
+    )
+
   def ensureExtraSynchronizersRegisteredOrManualLsu()(implicit tc: TraceContext): Future[Unit] =
     MonadUtil.sequentialTraverse_(config.domains.extra) { synchronizer =>
       val sequencerConnections = SynchronizerConnector
@@ -211,7 +223,7 @@ class SynchronizerConnector(
               currentPsid,
               successorPsid,
               Some(upgradeTime),
-              synchronizerConfig(alias, Some(successorPsid), newSequencerConnections),
+              synchronizerConfig(alias, newSequencerConnections, Some(successorPsid)),
               // A roll-forward replaces a failed LSU, so it can skip the serial of the failed successor.
               // The serial comes from the roll-forward config, which the synchronizer's operators agree on.
               forceFlags = Set(LsuForceFlag.AllowNonConsecutiveSerial),
@@ -246,12 +258,12 @@ class SynchronizerConnector(
       alias: SynchronizerAlias,
       sequencerConnections: SequencerConnections,
   )(implicit tc: TraceContext): Future[SynchronizerConnectionConfig] =
-    psidForSync(alias).map(synchronizerConfig(alias, _, sequencerConnections))
+    psidForSync(alias).map(synchronizerConfig(alias, sequencerConnections, _))
 
   private def synchronizerConfig(
       alias: SynchronizerAlias,
-      psid: Option[PhysicalSynchronizerId],
       sequencerConnections: SequencerConnections,
+      psid: Option[PhysicalSynchronizerId],
   ): SynchronizerConnectionConfig =
     SynchronizerConnectionConfig(
       alias,

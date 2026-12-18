@@ -358,7 +358,7 @@ case class SpliceConfig(
         syncOperatorConfig.sequencerClient,
         dontWarnOnDeprecatedPV = false,
         dbMigrateAndStart = true,
-        batchingConfig = new BatchingConfig(),
+        batchingConfig = SpliceNodeBatchingConfig(),
       )
     }
 
@@ -386,7 +386,7 @@ case class SpliceConfig(
       n.unwrap -> c
     }
 
-  override def dumpString: String = {
+  override protected def maskedDump: ConfigValue = {
     val writers = new SpliceConfig.ConfigWriters(confidential = true)
     import writers.*
     ConfigWriter[SpliceConfig].to(this)
