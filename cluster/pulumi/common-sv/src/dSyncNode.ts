@@ -37,16 +37,40 @@ const DSyncMigrationSchema = SynchronizerMigrationSchema.extend({
   }).prefault({ ...defaultActiveMigration, bootstrap: false }),
 });
 
-const DSyncSchema = z
+// A timestamp in ISO 8601 (e.g. 2027-01-10T10:00:00Z), quoted or not: YAML loads an unquoted one as a Date.
+const TimestampSchema = z.union([z.date().transform(date => date.toISOString()), z.iso.datetime()]);
+
+const DSyncLsuSchema = z
+  .object({
+    topologyFreezeTime: TimestampSchema,
+    upgradeTime: TimestampSchema,
+    // String or number to support, e.g., 35 or "dev"
+    protocolVersion: z.union([z.string(), z.number()]).transform(String),
+  })
+  .strict()
+  .refine(lsu => Date.parse(lsu.topologyFreezeTime) < Date.parse(lsu.upgradeTime), {
+    message: 'topologyFreezeTime must be before upgradeTime',
+    // only if both times are valid, they are reported on their own otherwise
+    when: payload => payload.issues.length === 0,
+  });
+export type DSyncLsuConfig = z.infer<typeof DSyncLsuSchema>;
+
+export const DSyncSchema = z
   .object({
     migration: DSyncMigrationSchema,
+    lsu: DSyncLsuSchema.optional(),
     nodes: z.record(z.string(), DsyncNodeConfigSchema).default({}),
+  })
+  .refine(dsync => !dsync.lsu || dsync.migration.upgrade, {
+    message: 'lsu requires migration.upgrade, the nodes to upgrade to',
+    path: ['lsu'],
   })
   .transform(dsync => {
     const migrationConfig = new DecentralizedSynchronizerMigrationConfig(dsync.migration);
     return {
       migrationConfig,
       bootstrapActiveMigration: dsync.migration.active.bootstrap,
+      lsu: dsync.lsu,
       nodes: Object.fromEntries(
         Object.entries(dsync.nodes).map(([nodeName, nodeConfig]) => [
           nodeName,
@@ -105,6 +129,11 @@ export const dSyncMigrationConfigForNode = (
   dSyncNodeName: string
 ): DecentralizedSynchronizerMigrationConfig => {
   return dsyncForNode(dSyncNodeName).migrationConfig;
+};
+
+// The planned LSU of the dsync of the given node, if one is scheduled
+export const dSyncLsuForNode = (dSyncNodeName: string): DSyncLsuConfig | undefined => {
+  return dsyncForNode(dSyncNodeName).lsu;
 };
 
 // Whether pulumi should bootstrap the dsync of the given node for its active migration
