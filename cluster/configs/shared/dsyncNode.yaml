@@ -1,3 +1,5 @@
+# The config of each node of a dsync, included by the nodes `cncluster dsync_add_to_config` adds to a cluster config.yaml.
+
 mediator:
   resources:
     limits:
