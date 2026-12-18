@@ -24,10 +24,6 @@ import {
 } from '@canton-network/splice-pulumi-common-sv';
 import { Postgres } from '@canton-network/splice-pulumi-common/src/postgres';
 
-// The synchronizer nodes the operator runs and the LSU it schedules: the nodes of the active, upgrade (successor) and
-// legacy migrations, like the SV app's. The serial of each node's physical synchronizer is its migration id. The
-// operator uses the legacy node only for a roll-forward LSU. The nodes of additionalLegacy migrations, which sv-canton
-// also keeps running, are not passed: the operator has no use for them.
 export function syncOperatorSynchronizerValues(
   migrationConfig: DecentralizedSynchronizerMigrationConfig,
   lsu: DSyncLsuConfig | undefined,
