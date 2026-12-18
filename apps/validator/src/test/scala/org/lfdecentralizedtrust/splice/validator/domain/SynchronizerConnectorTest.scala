@@ -222,7 +222,6 @@ class SynchronizerConnectorTest
     }
   }
 
-
   "extraSequencerConnections" should {
     val amplificationPatience = NonNegativeFiniteDuration.tryOfSeconds(10)
 
