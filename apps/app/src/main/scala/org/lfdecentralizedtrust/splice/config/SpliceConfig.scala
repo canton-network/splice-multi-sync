@@ -9,6 +9,7 @@ import cats.syntax.functor.*
 import org.lfdecentralizedtrust.splice.auth.AuthConfig
 import org.lfdecentralizedtrust.splice.environment.{DarResources, PackageVettingLookupService}
 import org.lfdecentralizedtrust.splice.http.UrlValidator
+import org.lfdecentralizedtrust.splice.lsu.RollForwardLsuTimestampConfig
 import org.lfdecentralizedtrust.splice.scan.admin.api.client.BftScanConnection.BftScanClientConfig
 import org.lfdecentralizedtrust.splice.scan.config.{
   AnalyzableTimeWindowConfig,
@@ -38,6 +39,18 @@ import org.lfdecentralizedtrust.splice.splitwell.config.{
 import org.lfdecentralizedtrust.splice.sv.config.*
 import org.lfdecentralizedtrust.splice.sv.SvAppClientConfig
 import org.lfdecentralizedtrust.splice.sv.config.SvOnboardingConfig.FoundDso
+import org.lfdecentralizedtrust.splice.syncoperator.config.{
+  SyncOperatorAppBackendConfig,
+  SyncOperatorAppClientConfig,
+  SyncOperatorLsuConfig,
+  SyncOperatorMediatorConfig,
+  SyncOperatorRollForwardLsuConfig,
+  SyncOperatorSequencerConfig,
+  SyncOperatorSynchronizerNodeConfig,
+  SyncOperatorSynchronizerNodesConfig,
+  SyncOperatorSequencerPruningConfig,
+  SyncOperatorTrafficControlConfig,
+}
 import org.lfdecentralizedtrust.splice.util.{
   Codec,
   IpCidrRateLimits,
@@ -129,6 +142,8 @@ case class SpliceConfig(
     ansAppExternalClients: Map[InstanceName, AnsAppExternalClientConfig] = Map.empty,
     splitwellApps: Map[InstanceName, SplitwellAppBackendConfig] = Map.empty,
     splitwellAppClients: Map[InstanceName, SplitwellAppClientConfig] = Map.empty,
+    syncOperatorApps: Map[InstanceName, SyncOperatorAppBackendConfig] = Map.empty,
+    syncOperatorAppClients: Map[InstanceName, SyncOperatorAppClientConfig] = Map.empty,
     override val remoteParticipants: Map[InstanceName, RemoteParticipantConfig] = Map.empty,
     monitoring: MonitoringConfig = MonitoringConfig(),
     parameters: CantonParameters = CantonParameters(
@@ -324,6 +339,50 @@ case class SpliceConfig(
 
   def splitwellClientsByString: Map[String, SplitwellAppClientConfig] =
     splitwellAppClients.map { case (n, c) =>
+      n.unwrap -> c
+    }
+
+  private lazy val syncOperatorAppParameters_ : Map[InstanceName, SharedSpliceAppParameters] =
+    syncOperatorApps.fmap { syncOperatorConfig =>
+      SharedSpliceAppParameters(
+        monitoring,
+        parameters.timeouts.processing,
+        parameters.timeouts.requestTimeout,
+        UpgradesConfig(),
+        syncOperatorConfig.parameters.circuitBreakers,
+        syncOperatorConfig.parameters.enabledFeatures,
+        syncOperatorConfig.parameters.caching,
+        parameters.enableAdditionalConsistencyChecks,
+        features.enablePreviewCommands,
+        parameters.nonStandardConfig,
+        syncOperatorConfig.sequencerClient,
+        dontWarnOnDeprecatedPV = false,
+        dbMigrateAndStart = true,
+        batchingConfig = SpliceNodeBatchingConfig(),
+      )
+    }
+
+  private[splice] def syncOperatorAppParameters(
+      appName: InstanceName
+  ): SharedSpliceAppParameters =
+    nodeParametersFor(syncOperatorAppParameters_, "sync-operator-app", appName)
+
+  /** Use `syncOperatorAppParameters` instead!
+    */
+  def trySyncOperatorAppParametersByString(name: String): SharedSpliceAppParameters =
+    syncOperatorAppParameters(
+      InstanceName.tryCreate(name)
+    )
+
+  /** Use `syncOperators` instead!
+    */
+  def syncOperatorsByString: Map[String, SyncOperatorAppBackendConfig] =
+    syncOperatorApps.map { case (n, c) =>
+      n.unwrap -> c
+    }
+
+  def syncOperatorClientsByString: Map[String, SyncOperatorAppClientConfig] =
+    syncOperatorAppClients.map { case (n, c) =>
       n.unwrap -> c
     }
 
@@ -658,9 +717,8 @@ object SpliceConfig {
           _.as[SvOnboardingConfig.InitialPackageConfig].toTry
         }
       )
-    implicit val svOnboardingRollForwardLsuTimestampConfigReader
-        : ConfigReader[SvOnboardingConfig.RollForwardLsuTimestampConfig] =
-      deriveReader[SvOnboardingConfig.RollForwardLsuTimestampConfig]
+    implicit val rollForwardLsuTimestampConfigReader: ConfigReader[RollForwardLsuTimestampConfig] =
+      deriveReader[RollForwardLsuTimestampConfig]
     implicit val svOnboardingRollForwardLsuReader: ConfigReader[SvOnboardingConfig.RollForwardLsu] =
       deriveReader[SvOnboardingConfig.RollForwardLsu]
     implicit val svOnboardingConfigReader: ConfigReader[SvOnboardingConfig] =
@@ -864,9 +922,38 @@ object SpliceConfig {
           ),
         )
       })
+    implicit val validatorRollForwardLsuConfigReader: ConfigReader[ValidatorRollForwardLsuConfig] =
+      deriveReader[ValidatorRollForwardLsuConfig]
+    implicit val validatorExtraSynchronizerSequencersConfigReader
+        : ConfigReader[ValidatorExtraSynchronizerSequencersConfig] =
+      deriveReader[ValidatorExtraSynchronizerSequencersConfig]
     implicit val validatorExtraSynchronizerConfigReader
         : ConfigReader[ValidatorExtraSynchronizerConfig] =
-      deriveReader[ValidatorExtraSynchronizerConfig]
+      deriveReader[ValidatorExtraSynchronizerConfig].emap { conf =>
+        for {
+          _ <- Either.cond(
+            conf.url.isDefined != conf.sequencers.isDefined,
+            (),
+            ConfigValidationFailed(
+              s"Configuration error: exactly one of `url` and `sequencers` must be set for extra synchronizer ${conf.alias.unwrap}."
+            ),
+          )
+          _ <- Either.cond(
+            conf.sequencers.forall(c => c.urls.distinct.length == c.urls.length),
+            (),
+            ConfigValidationFailed(
+              s"Configuration error: `sequencers.urls` must not repeat a url for extra synchronizer ${conf.alias.unwrap}."
+            ),
+          )
+          _ <- Either.cond(
+            conf.sequencers.forall(c => c.threshold.forall(c.urls.length >= _.unwrap)),
+            (),
+            ConfigValidationFailed(
+              s"Configuration error: Length of `sequencers.urls` should be greater than or equal to `sequencers.threshold` for extra synchronizer ${conf.alias.unwrap}."
+            ),
+          )
+        } yield conf
+      }
     implicit val validatorSynchronizerConfigReader: ConfigReader[ValidatorSynchronizerConfig] =
       deriveReader[ValidatorSynchronizerConfig]
     implicit val validatorTrustedSynchronizerConfigReader
@@ -1003,6 +1090,62 @@ object SpliceConfig {
       deriveReader[SplitwellAppBackendConfig]
     implicit val splitwellClientConfigReader: ConfigReader[SplitwellAppClientConfig] =
       deriveReader[SplitwellAppClientConfig]
+    implicit val syncOperatorSequencerConfigReader: ConfigReader[SyncOperatorSequencerConfig] =
+      deriveReader[SyncOperatorSequencerConfig]
+    implicit val syncOperatorMediatorConfigReader: ConfigReader[SyncOperatorMediatorConfig] =
+      deriveReader[SyncOperatorMediatorConfig]
+    implicit val syncOperatorSynchronizerNodeConfigReader
+        : ConfigReader[SyncOperatorSynchronizerNodeConfig] =
+      deriveReader[SyncOperatorSynchronizerNodeConfig]
+    implicit val syncOperatorSynchronizerNodesConfigReader
+        : ConfigReader[SyncOperatorSynchronizerNodesConfig] =
+      deriveReader[SyncOperatorSynchronizerNodesConfig]
+    implicit val syncOperatorLsuConfigReader: ConfigReader[SyncOperatorLsuConfig] =
+      deriveReader[SyncOperatorLsuConfig]
+    implicit val syncOperatorRollForwardLsuConfigReader
+        : ConfigReader[SyncOperatorRollForwardLsuConfig] =
+      deriveReader[SyncOperatorRollForwardLsuConfig]
+    implicit val syncOperatorTrafficControlConfigReader
+        : ConfigReader[SyncOperatorTrafficControlConfig] =
+      deriveReader[SyncOperatorTrafficControlConfig]
+    implicit val syncOperatorSequencerPruningConfigReader
+        : ConfigReader[SyncOperatorSequencerPruningConfig] =
+      deriveReader[SyncOperatorSequencerPruningConfig]
+    implicit val syncOperatorConfigReader: ConfigReader[SyncOperatorAppBackendConfig] =
+      deriveReader[SyncOperatorAppBackendConfig].emap { conf =>
+        for {
+          _ <- Either.cond(
+            conf.lsu.isEmpty || conf.synchronizerNodes.successor.isDefined,
+            (),
+            ConfigValidationFailed(
+              "If lsu is configured, synchronizer-nodes.successor must be configured"
+            ),
+          )
+          _ <- Either.cond(
+            conf.synchronizerNodes.successor.isEmpty || conf.lsuDumpPath.isDefined,
+            (),
+            ConfigValidationFailed(
+              "If synchronizer-nodes.successor is configured, lsu-dump-path must be configured"
+            ),
+          )
+          _ <- Either.cond(
+            conf.rollForwardLsu.isEmpty || conf.synchronizerNodes.legacy.isDefined,
+            (),
+            ConfigValidationFailed(
+              "If roll-forward-lsu is configured, synchronizer-nodes.legacy must be configured"
+            ),
+          )
+          _ <- Either.cond(
+            conf.rollForwardLsu.isEmpty || conf.lsuDumpPath.isDefined,
+            (),
+            ConfigValidationFailed(
+              "If roll-forward-lsu is configured, lsu-dump-path must be configured"
+            ),
+          )
+        } yield conf
+      }
+    implicit val syncOperatorClientConfigReader: ConfigReader[SyncOperatorAppClientConfig] =
+      deriveReader[SyncOperatorAppClientConfig]
 
     implicit val spliceConfigReader: ConfigReader[SpliceConfig] = deriveReader[SpliceConfig]
   }
@@ -1222,9 +1365,8 @@ object SpliceConfig {
     implicit val svOnboardingInitialPackageConfigWriter
         : ConfigWriter[SvOnboardingConfig.InitialPackageConfig] =
       ConfigWriter.stringConfigWriter.contramap(_.asJson.noSpaces)
-    implicit val svOnboardingRollForwardLsuTimestampConfigWriter
-        : ConfigWriter[SvOnboardingConfig.RollForwardLsuTimestampConfig] =
-      deriveWriter[SvOnboardingConfig.RollForwardLsuTimestampConfig]
+    implicit val rollForwardLsuTimestampConfigWriter: ConfigWriter[RollForwardLsuTimestampConfig] =
+      deriveWriter[RollForwardLsuTimestampConfig]
     implicit val svOnboardingRollForwardLsuWriter: ConfigWriter[SvOnboardingConfig.RollForwardLsu] =
       deriveWriter[SvOnboardingConfig.RollForwardLsu]
     implicit val svOnboardingConfigWriter: ConfigWriter[SvOnboardingConfig] =
@@ -1347,6 +1489,11 @@ object SpliceConfig {
     implicit val validatorDecentralizedSynchronizerConfigWriter
         : ConfigWriter[ValidatorDecentralizedSynchronizerConfig] =
       deriveWriter[ValidatorDecentralizedSynchronizerConfig]
+    implicit val validatorRollForwardLsuConfigWriter: ConfigWriter[ValidatorRollForwardLsuConfig] =
+      deriveWriter[ValidatorRollForwardLsuConfig]
+    implicit val validatorExtraSynchronizerSequencersConfigWriter
+        : ConfigWriter[ValidatorExtraSynchronizerSequencersConfig] =
+      deriveWriter[ValidatorExtraSynchronizerSequencersConfig]
     implicit val validatorExtraSynchronizerConfigWriter
         : ConfigWriter[ValidatorExtraSynchronizerConfig] =
       deriveWriter[ValidatorExtraSynchronizerConfig]
@@ -1385,6 +1532,31 @@ object SpliceConfig {
       deriveWriter[SplitwellAppBackendConfig]
     implicit val splitwellClientConfigWriter: ConfigWriter[SplitwellAppClientConfig] =
       deriveWriter[SplitwellAppClientConfig]
+    implicit val syncOperatorSequencerConfigWriter: ConfigWriter[SyncOperatorSequencerConfig] =
+      deriveWriter[SyncOperatorSequencerConfig]
+    implicit val syncOperatorMediatorConfigWriter: ConfigWriter[SyncOperatorMediatorConfig] =
+      deriveWriter[SyncOperatorMediatorConfig]
+    implicit val syncOperatorSynchronizerNodeConfigWriter
+        : ConfigWriter[SyncOperatorSynchronizerNodeConfig] =
+      deriveWriter[SyncOperatorSynchronizerNodeConfig]
+    implicit val syncOperatorSynchronizerNodesConfigWriter
+        : ConfigWriter[SyncOperatorSynchronizerNodesConfig] =
+      deriveWriter[SyncOperatorSynchronizerNodesConfig]
+    implicit val syncOperatorLsuConfigWriter: ConfigWriter[SyncOperatorLsuConfig] =
+      deriveWriter[SyncOperatorLsuConfig]
+    implicit val syncOperatorRollForwardLsuConfigWriter
+        : ConfigWriter[SyncOperatorRollForwardLsuConfig] =
+      deriveWriter[SyncOperatorRollForwardLsuConfig]
+    implicit val syncOperatorTrafficControlConfigWriter
+        : ConfigWriter[SyncOperatorTrafficControlConfig] =
+      deriveWriter[SyncOperatorTrafficControlConfig]
+    implicit val syncOperatorSequencerPruningConfigWriter
+        : ConfigWriter[SyncOperatorSequencerPruningConfig] =
+      deriveWriter[SyncOperatorSequencerPruningConfig]
+    implicit val syncOperatorConfigWriter: ConfigWriter[SyncOperatorAppBackendConfig] =
+      deriveWriter[SyncOperatorAppBackendConfig]
+    implicit val syncOperatorClientConfigWriter: ConfigWriter[SyncOperatorAppClientConfig] =
+      deriveWriter[SyncOperatorAppClientConfig]
 
     implicit val spliceConfigWriter: ConfigWriter[SpliceConfig] =
       deriveWriter[SpliceConfig]

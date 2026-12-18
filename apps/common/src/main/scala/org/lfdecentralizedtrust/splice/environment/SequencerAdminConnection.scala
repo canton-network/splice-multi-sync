@@ -31,6 +31,8 @@ import com.digitalasset.canton.sequencer.admin.v30.{
 import com.digitalasset.canton.sequencing.protocol
 import com.digitalasset.canton.synchronizer.sequencer.SequencerPruningStatus
 import com.digitalasset.canton.synchronizer.sequencer.admin.grpc.InitializeSequencerResponse
+import com.digitalasset.canton.synchronizer.sequencer.traffic.TimestampSelector
+import com.digitalasset.canton.synchronizer.sequencer.traffic.TimestampSelector.TimestampSelector
 import com.digitalasset.canton.time.Clock
 import com.digitalasset.canton.topology.{
   Member,
@@ -335,11 +337,14 @@ class SequencerAdminConnection(
       .andThen(_ => inputStream.close())
   }
 
-  def listSequencerTrafficControlState(filterMembers: Seq[Member] = Seq.empty)(implicit
+  def listSequencerTrafficControlState(
+      filterMembers: Seq[Member] = Seq.empty,
+      timestampSelector: TimestampSelector = TimestampSelector.LatestSafe,
+  )(implicit
       traceContext: TraceContext
   ): Future[Seq[TrafficState]] =
     runCmd(
-      SequencerAdminCommands.GetTrafficControlState(filterMembers)
+      SequencerAdminCommands.GetTrafficControlState(filterMembers, timestampSelector)
     ).map(
       _.trafficStates
         .map { case (member, trafficState) =>
@@ -387,6 +392,17 @@ class SequencerAdminConnection(
       SequencerAdminCommands.SetTrafficPurchased(member, serial, newTotalExtraTrafficLimit)
     )
   }
+
+  /** Sets the traffic limit of a member that has not joined yet, which the sequencer only accepts
+    * from protocol version 37. Its traffic state cannot be read before it joins, so this always
+    * uses serial 1. Fails with `TRAFFIC_CONTROL_SERIAL_TOO_LOW` if a limit with that serial is
+    * already recorded.
+    */
+  def setInitialTrafficControlState(
+      member: Member,
+      totalExtraTrafficLimit: NonNegativeLong,
+  )(implicit traceContext: TraceContext): Future[Unit] =
+    setTrafficControlState(member, totalExtraTrafficLimit, PositiveInt.one)
 
   def getSequencerSynchronizerState(topologySnapshot: TopologySnapshot)(implicit
       traceContext: TraceContext

@@ -22,8 +22,8 @@ import com.typesafe.config.ConfigFactory
 import monocle.macros.syntax.lens.*
 import org.lfdecentralizedtrust.splice.config.{ConfigTransforms, SpliceConfig}
 import org.lfdecentralizedtrust.splice.console.{
-  AppBackendReference,
   AppReference,
+  NodeBackendReference,
   ParticipantClientReference,
   SvAppBackendReference,
   ValidatorAppBackendReference,
@@ -490,6 +490,30 @@ case class EnvironmentDefinition(
       )
   }
 
+  /** Drops the splitwell apps and leaves alice's validator as the only one connected to the
+    * splitwell synchronizer.
+    */
+  def withOnlyAliceValidatorConnectingToSplitwell: EnvironmentDefinition =
+    withValidatorsDisconnectedFromSplitwell("bobValidator", "splitwellValidator")
+
+  /** Drops all splitwell apps, and clears all of the given validators' extra synchronizers, not
+    * just splitwell, so the global synchronizer is the only one they connect to.
+    */
+  def withValidatorsDisconnectedFromSplitwell(validators: String*): EnvironmentDefinition =
+    this
+      .addConfigTransform((_, conf) =>
+        conf.copy(
+          splitwellApps = Map.empty,
+          validatorApps = validators.foldLeft(conf.validatorApps) { (apps, name) =>
+            apps.updatedWith(InstanceName.tryCreate(name)) {
+              _.map { validatorConfig =>
+                validatorConfig.copy(domains = validatorConfig.domains.copy(extra = Seq.empty))
+              }
+            }
+          },
+        )
+      )
+
   def clearConfigTransforms(): EnvironmentDefinition =
     copy(configTransformsWithContext = _ => Seq())
 
@@ -697,7 +721,7 @@ object EnvironmentDefinition extends CommonAppInstanceReferences {
     * can be added after the SV onboarding triggers gave up waiting for it (DACH-NY/cn-test-failures#12414).
     */
   // TODO(#9051): Start all nodes concurrently again once concurrent BFT sequencer onboarding is reliable.
-  def startNodes(nodes: Seq[AppBackendReference], startSvsSequentially: Boolean = false): Unit = {
+  def startNodes(nodes: Seq[NodeBackendReference], startSvsSequentially: Boolean = false): Unit = {
     val svNodes = nodes
       .collect {
         case sv: SvAppBackendReference

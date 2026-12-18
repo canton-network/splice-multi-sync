@@ -9,9 +9,57 @@
       "properties": {
         "driver": {
           "type": "object",
-          "description": "The Canton BFT (DA BFT) sequencer driver configuration."
+          "description": "The Canton BFT (DA BFT) sequencer driver configuration.",
+          "properties": {
+            "persistence": {
+              "type": "object"
+            },
+            "externalAddress": {
+              "type": "string"
+            },
+            "externalPort": {
+              "type": "integer"
+            },
+            "peerEndpoints": {
+              "type": "array",
+              "description": "initial set of cantonBFT peers. Should be left empty for gSync SVs, use only for dedicated synchronizers.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "driver": {
+                "required": [
+                  "externalAddress",
+                  "externalPort"
+                ]
+              }
+            },
+            "required": [
+              "driver"
+            ]
+          },
+          "then": {
+            "required": [
+              "imageName"
+            ]
+          }
+        }
+      ]
     },
     "serviceAccountName": {
       "type": "string"

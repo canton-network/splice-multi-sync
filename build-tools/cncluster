@@ -333,6 +333,7 @@ source "${TOOLS_LIB}/pulumi-helpers"
 source "${TOOLS_LIB}/pulumi-commands"
 source "${TOOLS_LIB}/logical-synchronizer-upgrade-commands"
 source "${TOOLS_LIB}/disaster-recovery-commands"
+source "${TOOLS_LIB}/dsync-commands"
 
 function _prompt_to_confirm() {
     # Assert lock before checking if prompt was confirmed previously.
@@ -2050,6 +2051,26 @@ function subcmd_mediator_console() {
     kill $port_forwarding_pid
     wait $port_forwarding_pid 2>/dev/null || true
     return "${canton_exit:-0}"
+}
+
+subcommand_whitelist[bootstrap_dsync]='Bootstrap a dedicated synchronizer'
+
+function subcmd_bootstrap_dsync() {
+    _cluster_must_exist
+
+    DSYNC_NAME="${1-}"
+
+    if [ -z "${DSYNC_NAME}" ]; then
+        _error "Usage: $SCRIPTNAME bootstrap_dsync <dsync_name>"
+    fi
+
+    local serial_id
+    serial_id=$("${SPLICE_ROOT}/cluster/scripts/get-resolved-config.sh" | DSYNC_NAME="$DSYNC_NAME" yq '.dsyncs[strenv(DSYNC_NAME)].migration.active.id')
+    if [ -z "$serial_id" ] || [ "$serial_id" = "null" ]; then
+        _error "No dsync $DSYNC_NAME with an active migration in the cluster config"
+    fi
+
+    "$SPLICE_ROOT/build-tools/bootstrap-dsync.py" --dsync-name "$DSYNC_NAME" --serial-id "$serial_id"
 }
 
 function _get_single_pod() {

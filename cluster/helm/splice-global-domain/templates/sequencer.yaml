@@ -28,6 +28,8 @@ spec:
         app.kubernetes.io/component: sequencer
         {{- with $.Values.metrics.migration }}
         migration_id: {{ .id | quote }}
+        # The serial of the physical synchronizer, the same as the (legacy) migration id.
+        serial_id: {{ .id | quote }}
         {{- end }}
     spec:
       {{- include "splice-util-lib.service-account" .Values | nindent 6 }}
@@ -87,7 +89,7 @@ spec:
                         external-address="{{ .Values.sequencer.driver.externalAddress }}"
                         external-port={{ .Values.sequencer.driver.externalPort }}
                       }
-                      peer-endpoints = []
+                      peer-endpoints = {{ (.Values.sequencer.driver).peerEndpoints | default (list) | toJson }}
                     }
                   }
                   type = "BFT"

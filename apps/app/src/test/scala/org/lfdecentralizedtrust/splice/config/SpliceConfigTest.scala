@@ -12,8 +12,10 @@ import org.lfdecentralizedtrust.splice.wallet.config.{
   AppRewardBeneficiaryConfig,
   RewardSharingConfig,
 }
-import com.digitalasset.canton.config.NonNegativeFiniteDuration
+import com.digitalasset.canton.config.{NonNegativeFiniteDuration, PositiveFiniteDuration}
+import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.topology.PartyId
+import com.digitalasset.canton.version.ProtocolVersion
 
 class SpliceConfigTest extends AsyncWordSpec with BaseTest {
   private implicit val elc: com.digitalasset.canton.logging.ErrorLoggingContext = SpliceConfig.elc
@@ -34,6 +36,107 @@ class SpliceConfigTest extends AsyncWordSpec with BaseTest {
       "topup interval 1 second must not be smaller than the polling interval 30 seconds"
     )
   }
+  "Validator config loads a roll-forward LSU of an extra synchronizer" in {
+    val rollForward = ConfigFactory.parseString(
+      """
+      |canton.validator-apps.aliceValidator.domains.extra = [
+      |  {
+      |    alias = "splitwell"
+      |    url = "http://localhost:27608"
+      |    roll-forward-lsu {
+      |      new-physical-synchronizer-serial = 2
+      |      new-physical-synchronizer-protocol-version = "37"
+      |    }
+      |  }
+      |]
+     """.stripMargin
+    )
+    val loaded =
+      SpliceConfig.loadAndValidate(CantonConfig.mergeConfigs(config, Seq(rollForward))).value
+    val synchronizer = loaded.validatorsByString("aliceValidator").domains.extra.loneElement
+    synchronizer.sequencerUrls shouldBe Seq("http://localhost:27608")
+    val rollForwardLsu = synchronizer.rollForwardLsu.value
+    rollForwardLsu.newPhysicalSynchronizerSerial.value shouldBe 2
+    rollForwardLsu.newPhysicalSynchronizerProtocolVersion shouldBe ProtocolVersion.v37
+  }
+
+  "Validator config for the sequencers of an extra synchronizer" should {
+    def withExtraSynchronizer(sequencers: String) = CantonConfig.mergeConfigs(
+      config,
+      Seq(
+        ConfigFactory.parseString(
+          s"""
+          |canton.validator-apps.aliceValidator.domains.extra = [
+          |  {
+          |    alias = "splitwell"
+          |    $sequencers
+          |  }
+          |]
+         """.stripMargin
+        )
+      ),
+    )
+
+    "load several urls" in {
+      val loaded = SpliceConfig
+        .loadAndValidate(
+          withExtraSynchronizer(
+            """sequencers.urls = ["http://localhost:5108", "http://localhost:5208"]"""
+          )
+        )
+        .value
+      val synchronizer = loaded.validatorsByString("aliceValidator").domains.extra.loneElement
+      synchronizer.sequencerUrls shouldBe Seq("http://localhost:5108", "http://localhost:5208")
+      synchronizer.sequencers.value.threshold shouldBe None
+    }
+
+    "load a threshold" in {
+      val loaded = SpliceConfig
+        .loadAndValidate(
+          withExtraSynchronizer(
+            """sequencers {
+              |  urls = ["http://localhost:5108", "http://localhost:5208"]
+              |  threshold = 2
+              |}""".stripMargin
+          )
+        )
+        .value
+      val synchronizer = loaded.validatorsByString("aliceValidator").domains.extra.loneElement
+      synchronizer.sequencers.value.threshold.value.unwrap shouldBe 2
+    }
+
+    Seq(
+      (
+        "both url and sequencers",
+        """url = "http://localhost:5108", sequencers.urls = ["http://localhost:5208"]""",
+        "exactly one of `url` and `sequencers` must be set for extra synchronizer splitwell",
+      ),
+      (
+        "neither url nor sequencers",
+        "",
+        "exactly one of `url` and `sequencers` must be set for extra synchronizer splitwell",
+      ),
+      (
+        "a repeated url",
+        """sequencers.urls = ["http://localhost:5108", "http://localhost:5108"]""",
+        "`sequencers.urls` must not repeat a url for extra synchronizer splitwell",
+      ),
+      (
+        "a threshold above the number of urls",
+        """sequencers { urls = ["http://localhost:5108", "http://localhost:5208"], threshold = 3 }""",
+        "Length of `sequencers.urls` should be greater than or equal to `sequencers.threshold` for extra synchronizer splitwell",
+      ),
+    ).foreach { case (desc, sequencers, expectedError) =>
+      s"reject $desc" in {
+        SpliceConfig
+          .loadAndValidate(withExtraSynchronizer(sequencers))
+          .left
+          .value
+          .toString should include(expectedError)
+      }
+    }
+  }
+
   "Scan update history pruning is rejected until it can be enabled" in {
     val overwrite = ConfigFactory.parseString(
       """
@@ -472,6 +575,214 @@ class SpliceConfigTest extends AsyncWordSpec with BaseTest {
       val loaded =
         SpliceConfig.loadAndValidate(CantonConfig.mergeConfigs(config, Seq(overwrite))).value
       sharingConfigOf(loaded) shouldBe a[RewardSharingConfig.BuiltIn]
+    }
+  }
+
+  "Sync operator config" should {
+    "load from the sync operator topology" in {
+      val syncOperatorTopology = ConfigFactory.parseFile(
+        new java.io.File("apps/app/src/test/resources/sync-operator-topology.conf")
+      )
+      val loaded =
+        SpliceConfig
+          .loadAndValidate(CantonConfig.mergeConfigs(config, Seq(syncOperatorTopology)))
+          .value
+      val syncOperator = loaded.syncOperatorsByString("syncOperator")
+      syncOperator.synchronizerNodes.current.sequencer.adminApi.port.unwrap shouldBe 5709
+      syncOperator.adminApi.port.unwrap shouldBe 5116
+      syncOperator.trafficControl.readVsWriteScalingFactor.value shouldBe 4
+      syncOperator.trafficControl.setBalanceRequestSubmissionWindowSize shouldBe
+        PositiveFiniteDuration.ofMinutes(2)
+      syncOperator.trafficControl.baseEventCost.value shouldBe 0
+      syncOperator.synchronizerNodes.successor shouldBe None
+      syncOperator.lsu shouldBe None
+      syncOperator.sequencerPruning shouldBe None
+    }
+
+    "load sequencer pruning" in {
+      val syncOperatorTopology = ConfigFactory.parseFile(
+        new java.io.File("apps/app/src/test/resources/sync-operator-topology.conf")
+      )
+      val pruning = ConfigFactory.parseString(
+        """
+          |canton.sync-operator-apps.syncOperator.sequencer-pruning {
+          |  pruning-interval = "1h"
+          |  retention-period = "30d"
+          |}
+          """.stripMargin
+      )
+      val loaded =
+        SpliceConfig
+          .loadAndValidate(CantonConfig.mergeConfigs(config, Seq(syncOperatorTopology, pruning)))
+          .value
+      val sequencerPruning = loaded.syncOperatorsByString("syncOperator").sequencerPruning.value
+      sequencerPruning.pruningInterval shouldBe NonNegativeFiniteDuration.ofHours(1)
+      sequencerPruning.retentionPeriod shouldBe NonNegativeFiniteDuration.ofDays(30)
+    }
+
+    "load a scheduled upgrade and its successor node" in {
+      val syncOperatorTopology = ConfigFactory.parseFile(
+        new java.io.File("apps/app/src/test/resources/sync-operator-topology.conf")
+      )
+      val upgrade = ConfigFactory.parseString(
+        """
+          |canton.sync-operator-apps.syncOperator {
+          |  synchronizer-nodes.successor {
+          |    sequencer.admin-api.port = 5809
+          |    mediator.admin-api.port = 5807
+          |  }
+          |  lsu {
+          |    topology-freeze-time = { type = "timestamp", time = "2026-12-01T00:00:00Z" }
+          |    upgrade-time = { type = "timestamp", time = "2026-12-01T01:00:00Z" }
+          |    new-physical-synchronizer-serial = 1
+          |    new-physical-synchronizer-protocol-version = "37"
+          |  }
+          |  lsu-dump-path = "/tmp/sync-operator-lsu"
+          |}
+          """.stripMargin
+      )
+      val loaded =
+        SpliceConfig
+          .loadAndValidate(CantonConfig.mergeConfigs(config, Seq(syncOperatorTopology, upgrade)))
+          .value
+      val syncOperator = loaded.syncOperatorsByString("syncOperator")
+      val successor = syncOperator.synchronizerNodes.successor.value
+      successor.sequencer.adminApi.port.unwrap shouldBe 5809
+      successor.mediator.value.adminApi.port.unwrap shouldBe 5807
+      val lsu = syncOperator.lsu.value
+      lsu.topologyFreezeTime.getTimestamp() shouldBe
+        CantonTimestamp.assertFromString("2026-12-01T00:00:00Z")
+      lsu.upgradeTime.getTimestamp() shouldBe
+        CantonTimestamp.assertFromString("2026-12-01T01:00:00Z")
+      lsu.newPhysicalSynchronizerSerial.value shouldBe 1
+      lsu.newPhysicalSynchronizerProtocolVersion shouldBe ProtocolVersion.v37
+      syncOperator.lsuDumpPath.value shouldBe java.nio.file.Paths.get("/tmp/sync-operator-lsu")
+    }
+
+    "reject a scheduled upgrade without a successor node" in {
+      val syncOperatorTopology = ConfigFactory.parseFile(
+        new java.io.File("apps/app/src/test/resources/sync-operator-topology.conf")
+      )
+      val upgrade = ConfigFactory.parseString(
+        """
+          |canton.sync-operator-apps.syncOperator.lsu {
+          |  topology-freeze-time = { type = "timestamp", time = "2026-12-01T00:00:00Z" }
+          |  upgrade-time = { type = "timestamp", time = "2026-12-01T01:00:00Z" }
+          |  new-physical-synchronizer-serial = 1
+          |  new-physical-synchronizer-protocol-version = "37"
+          |}
+          """.stripMargin
+      )
+      val buggyConfig = CantonConfig.mergeConfigs(config, Seq(syncOperatorTopology, upgrade))
+      SpliceConfig.loadAndValidate(buggyConfig).left.value.toString should include(
+        "If lsu is configured, synchronizer-nodes.successor must be configured"
+      )
+    }
+
+    "reject a successor node without an lsu dump path" in {
+      val syncOperatorTopology = ConfigFactory.parseFile(
+        new java.io.File("apps/app/src/test/resources/sync-operator-topology.conf")
+      )
+      val successor = ConfigFactory.parseString(
+        """
+          |canton.sync-operator-apps.syncOperator.synchronizer-nodes.successor {
+          |  sequencer.admin-api.port = 5809
+          |  mediator.admin-api.port = 5807
+          |}
+          """.stripMargin
+      )
+      val buggyConfig = CantonConfig.mergeConfigs(config, Seq(syncOperatorTopology, successor))
+      SpliceConfig.loadAndValidate(buggyConfig).left.value.toString should include(
+        "If synchronizer-nodes.successor is configured, lsu-dump-path must be configured"
+      )
+    }
+
+    "load a roll-forward LSU and its legacy node" in {
+      val syncOperatorTopology = ConfigFactory.parseFile(
+        new java.io.File("apps/app/src/test/resources/sync-operator-topology.conf")
+      )
+      val rollForward = ConfigFactory.parseString(
+        """
+          |canton.sync-operator-apps.syncOperator {
+          |  synchronizer-nodes.legacy {
+          |    sequencer.admin-api.port = 5809
+          |    mediator.admin-api.port = 5807
+          |  }
+          |  roll-forward-lsu {
+          |    new-physical-synchronizer-serial = 2
+          |    new-physical-synchronizer-protocol-version = "37"
+          |    export-times {
+          |      topology-export-time = { type = "timestamp", time = "2026-12-01T00:00:00Z" }
+          |      traffic-export-time = { type = "timestamp", time = "2026-12-01T01:00:00Z" }
+          |    }
+          |  }
+          |  lsu-dump-path = "/tmp/sync-operator-lsu"
+          |}
+          """.stripMargin
+      )
+      val loaded =
+        SpliceConfig
+          .loadAndValidate(
+            CantonConfig.mergeConfigs(config, Seq(syncOperatorTopology, rollForward))
+          )
+          .value
+      val syncOperator = loaded.syncOperatorsByString("syncOperator")
+      val legacy = syncOperator.synchronizerNodes.legacy.value
+      legacy.sequencer.adminApi.port.unwrap shouldBe 5809
+      legacy.mediator.value.adminApi.port.unwrap shouldBe 5807
+      val rollForwardLsu = syncOperator.rollForwardLsu.value
+      rollForwardLsu.newPhysicalSynchronizerSerial.value shouldBe 2
+      rollForwardLsu.newPhysicalSynchronizerProtocolVersion shouldBe ProtocolVersion.v37
+      val exportTimes = rollForwardLsu.exportTimes.value
+      exportTimes.topologyExportTime.getTimestamp() shouldBe
+        CantonTimestamp.assertFromString("2026-12-01T00:00:00Z")
+      exportTimes.trafficExportTime.getTimestamp() shouldBe
+        CantonTimestamp.assertFromString("2026-12-01T01:00:00Z")
+    }
+
+    "reject a roll-forward LSU without a legacy node" in {
+      val syncOperatorTopology = ConfigFactory.parseFile(
+        new java.io.File("apps/app/src/test/resources/sync-operator-topology.conf")
+      )
+      val rollForward = ConfigFactory.parseString(
+        """
+          |canton.sync-operator-apps.syncOperator {
+          |  roll-forward-lsu {
+          |    new-physical-synchronizer-serial = 2
+          |    new-physical-synchronizer-protocol-version = "37"
+          |  }
+          |  lsu-dump-path = "/tmp/sync-operator-lsu"
+          |}
+          """.stripMargin
+      )
+      val buggyConfig = CantonConfig.mergeConfigs(config, Seq(syncOperatorTopology, rollForward))
+      SpliceConfig.loadAndValidate(buggyConfig).left.value.toString should include(
+        "If roll-forward-lsu is configured, synchronizer-nodes.legacy must be configured"
+      )
+    }
+
+    "reject a roll-forward LSU without an lsu dump path" in {
+      val syncOperatorTopology = ConfigFactory.parseFile(
+        new java.io.File("apps/app/src/test/resources/sync-operator-topology.conf")
+      )
+      val rollForward = ConfigFactory.parseString(
+        """
+          |canton.sync-operator-apps.syncOperator {
+          |  synchronizer-nodes.legacy {
+          |    sequencer.admin-api.port = 5809
+          |    mediator.admin-api.port = 5807
+          |  }
+          |  roll-forward-lsu {
+          |    new-physical-synchronizer-serial = 2
+          |    new-physical-synchronizer-protocol-version = "37"
+          |  }
+          |}
+          """.stripMargin
+      )
+      val buggyConfig = CantonConfig.mergeConfigs(config, Seq(syncOperatorTopology, rollForward))
+      SpliceConfig.loadAndValidate(buggyConfig).left.value.toString should include(
+        "If roll-forward-lsu is configured, lsu-dump-path must be configured"
+      )
     }
   }
 

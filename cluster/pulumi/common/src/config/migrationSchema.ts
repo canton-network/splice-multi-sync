@@ -36,16 +36,16 @@ export const MigrationInfoSchema = z
   })
   .strict();
 
+export const ActiveMigrationInfoSchema = MigrationInfoSchema.extend({
+  migratingFrom: z.number().optional(),
+  version: CnChartVersionSchema,
+}).strict();
+
 export const SynchronizerMigrationSchema = z
   .object({
     legacy: MigrationInfoSchema.optional(),
     additionalLegacy: z.array(MigrationInfoSchema).optional(),
-    active: MigrationInfoSchema.extend({
-      migratingFrom: z.number().optional(),
-      version: CnChartVersionSchema,
-    })
-      .strict()
-      .prefault(defaultActiveMigration),
+    active: ActiveMigrationInfoSchema.prefault(defaultActiveMigration),
     upgrade: MigrationInfoSchema.optional(),
     archived: z.array(MigrationInfoSchema).optional(),
     activeDatabaseId: z.number().optional(),
@@ -53,3 +53,4 @@ export const SynchronizerMigrationSchema = z
     frozenMigrationId: z.number(),
   })
   .strict();
+export type SynchronizerMigrationConfig = z.infer<typeof SynchronizerMigrationSchema>;

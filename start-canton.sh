@@ -14,6 +14,7 @@ function usage() {
   echo "  -w               only start canton instance with wall clock time"
   echo "  -s               only start canton instance with simulated time"
   echo "  -m               collect metrics and send them to our CI prometheus instance"
+  echo "  -t               zero base traffic rate, protocol version 37 and permissioned on the splitwell and splitwellUpgrade synchronizers"
   echo "  -c <canton>      start a custom canton binary instead of the one on the PATH"
   echo "  -B <script>      path to a custom canton bootstrap script"
   echo "  -k               allow downloading private keys via the admin API (needed, e.g., for identities dumps)"
@@ -29,6 +30,12 @@ bootstrapScriptPath=bootstrap-canton.sc
 collect_metrics=0
 enable_key_download=0
 logFileHint=canton
+# Base traffic rate on the splitwell and splitwellUpgrade synchronizers in bytes; empty means no traffic control there.
+splitwell_max_base_traffic_amount="${SPLITWELL_MAX_BASE_TRAFFIC_AMOUNT-}"
+# Protocol version of the splitwell and splitwellUpgrade synchronizers; empty means the bootstrap script's default.
+splitwell_protocol_version="${SPLITWELL_PROTOCOL_VERSION-}"
+# Whether the splitwell and splitwellUpgrade synchronizers only admit participants with a permission.
+splitwell_permissioned="${SPLITWELL_PERMISSIONED-}"
 
 args=$(getopt -o "hdDap:cB:wsbtfFegmk" -l "help" -- "$@")
 
@@ -81,6 +88,13 @@ do
         -k)
             enable_key_download=1
             echo "allowing downloads of private keys"
+            ;;
+        -t)
+            splitwell_max_base_traffic_amount=0
+            splitwell_protocol_version=37
+            splitwell_permissioned=true
+            logFileHint=canton-standalone-sync-operator
+            echo "starting canton with a zero base traffic rate, protocol version 37 and permissioned on the splitwell and splitwellUpgrade synchronizers"
             ;;
         -B)
             bootstrapScriptPath="$2"
@@ -193,6 +207,9 @@ tmux_cmd_canton() {
   consoleLogFile="log/${logFileHint}.out"
   tmux_cmd "$windowName" \
     "LOG_LEVEL_API_REQUEST=DEBUG \
+     SPLITWELL_MAX_BASE_TRAFFIC_AMOUNT=${splitwell_max_base_traffic_amount-} \
+     SPLITWELL_PROTOCOL_VERSION=${splitwell_protocol_version-} \
+     SPLITWELL_PERMISSIONED=${splitwell_permissioned-} \
      CANTON_PROTOCOL_VERSION=${CANTON_PROTOCOL_VERSION:-38} CANTON_TOKEN_FILENAME=$tokensFile CANTON_PARTICIPANTS_FILENAME=$participantsFile JAVA_TOOL_OPTIONS=\"$JAVA_TOOL_OPTIONS\" $CANTON \
       -c $baseConfig $confOverrides \
       --log-level-canton=DEBUG \

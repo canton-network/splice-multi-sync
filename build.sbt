@@ -58,6 +58,7 @@ lazy val root: Project = (project in file("."))
     `apps-validator`,
     `apps-scan`,
     `apps-splitwell`,
+    `apps-syncoperator`,
     `apps-sv`,
     `apps-app`,
     `apps-metrics-docs`,
@@ -1946,6 +1947,30 @@ lazy val `apps-splitwell` =
         ),
     )
 
+lazy val `apps-syncoperator` =
+  project
+    .in(file("apps/syncoperator"))
+    .dependsOn(
+      `apps-common` % "compile->compile;test->test"
+    )
+    .settings(
+      BuildCommon.sharedAppSettings,
+      Compile / guardrailTasks :=
+        List(
+          ScalaServer(
+            new File("apps/syncoperator/src/main/openapi/sync-operator-external.yaml"),
+            pkg = "org.lfdecentralizedtrust.splice.http.v0",
+            modules = List("pekko-http-v1.0.0", "circe"),
+            customExtraction = true,
+          ),
+          ScalaClient(
+            new File("apps/syncoperator/src/main/openapi/sync-operator-external.yaml"),
+            pkg = "org.lfdecentralizedtrust.splice.http.v0",
+            modules = List("pekko-http-v1.0.0", "circe"),
+          ),
+        ),
+    )
+
 lazy val pulumi =
   project
     .in(file("cluster/pulumi"))
@@ -2430,6 +2455,7 @@ lazy val `apps-app`: Project =
     .dependsOn(
       `apps-common`,
       `apps-splitwell`,
+      `apps-syncoperator`,
       `apps-validator`,
       `apps-sv` % "compile->compile;test->test",
       `apps-scan`,
@@ -2577,6 +2603,14 @@ updateTestConfigForParallelRuns := {
     name contains "LsuIntegrationTest"
   def isLSURollForwardTest(name: String): Boolean =
     name contains "RollForwardLsu"
+  // These run in their own CI job with traffic control and a zero base traffic rate on the splitwell synchronizer;
+  // see start-canton.sh -t.
+  def isSyncOperatorTest(name: String): Boolean =
+    name contains "SyncOperator"
+  // The upgrade leaves the splitwell synchronizer on a new serial, which the other sync operator
+  // tests cannot start against, so this one gets its own canton instance.
+  def isSyncOperatorLsuTest(name: String): Boolean =
+    isSyncOperatorTest(name) && (name contains "Lsu")
 
   val allTestNames =
     definedTests
@@ -2680,6 +2714,11 @@ updateTestConfigForParallelRuns := {
       (t: String) => isDockerComposeBasedTest(t),
     ),
     (
+      "sync operator upgrade tests",
+      "test-full-class-names-sync-operator-lsu.log",
+      (t: String) => isSyncOperatorLsuTest(t),
+    ),
+    (
       "tests to check logical sync roll-forward upgrade",
       "test-full-class-names-roll-forward-lsu.log",
       (t: String) => isLSURollForwardTest(t),
@@ -2688,6 +2727,11 @@ updateTestConfigForParallelRuns := {
       "tests to check logical sync upgrade",
       "test-full-class-names-lsu.log",
       (t: String) => isLSUTest(t),
+    ),
+    (
+      "sync operator tests",
+      "test-full-class-names-sync-operator.log",
+      (t: String) => isSyncOperatorTest(t),
     ),
     (
       "tests with wall clock time",

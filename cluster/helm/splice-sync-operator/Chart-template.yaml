@@ -1,0 +1,14 @@
+# Copyright © Splice contributors
+
+apiVersion: v2
+name: splice-sync-operator
+type: application
+version: VERSION_NUMBER
+appVersion: VERSION_NUMBER
+
+description: Splice Sync Operator App Backend
+
+dependencies:
+- name: splice-util-lib
+  version: 0.3.0
+  repository: file://../splice-util-lib

@@ -110,7 +110,7 @@ class SvApp(
     ec: ExecutionContextExecutor,
     esf: ExecutionSequencerFactory,
     tracer: Tracer,
-) extends NodeBase[SvApp.State](
+) extends SpliceNodeWithParticipantBase[SvApp.State](
       config.ledgerApiUser,
       config.participantClient,
       amuletAppParameters,
@@ -233,8 +233,6 @@ class SvApp(
 
       synchronizerNodeService = new SynchronizerNodeService[LocalSynchronizerNode](
         localSynchronizerNodes,
-        participantAdminConnection,
-        config.domains.global.alias,
         config.parameters.spliceCachingConfigs.physicalSynchronizerExpiration,
         retryProvider,
         loggerFactory,

@@ -12,6 +12,8 @@ export const StackConfigSchema = z.object({
 
 const ProjectFilterSchema = z.union([
   z.literal('canton-network'),
+  // The dsync nodes in the cluster config: their `dsync` stacks and their `sv-canton` stacks.
+  z.literal('dsync'),
   z.literal('gha'),
   z.literal('infra'),
   z.literal('observability'),

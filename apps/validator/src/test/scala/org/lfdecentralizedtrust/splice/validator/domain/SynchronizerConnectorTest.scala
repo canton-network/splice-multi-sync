@@ -8,13 +8,14 @@ import com.digitalasset.canton.config.{DbConfig, FullClientConfig}
 import com.digitalasset.canton.data.CantonTimestamp
 import com.digitalasset.canton.participant.synchronizer.SynchronizerConnectionConfig
 import com.digitalasset.canton.sequencing.{
+  GrpcSequencerConnection,
   SequencerConnectionPenaltyConfig,
   SequencerConnectionPoolDelays,
   SequencerConnections,
   SubmissionRequestAmplification,
   SubscriptionLivenessLimits,
 }
-import com.digitalasset.canton.time.SimClock
+import com.digitalasset.canton.time.{NonNegativeFiniteDuration, SimClock}
 import com.digitalasset.canton.topology.{
   PhysicalSynchronizerId,
   SequencerId,
@@ -23,7 +24,7 @@ import com.digitalasset.canton.topology.{
 }
 import com.digitalasset.canton.tracing.TraceContext
 import com.digitalasset.canton.version.ProtocolVersion
-import com.digitalasset.canton.{BaseTest, HasExecutionContext, SynchronizerAlias}
+import com.digitalasset.canton.{BaseTest, HasExecutionContext, SequencerAlias, SynchronizerAlias}
 import com.digitalasset.nonempty.NonEmpty
 import org.lfdecentralizedtrust.splice.auth.AuthConfig
 import org.lfdecentralizedtrust.splice.config.{
@@ -218,6 +219,60 @@ class SynchronizerConnectorTest
       withClue(s"config psid serial $configSerial") {
         sequencerIds shouldBe configSerial.toList.map(sequencerOfSerial)
       }
+    }
+  }
+
+  "extraSequencerConnections" should {
+    val amplificationPatience = NonNegativeFiniteDuration.tryOfSeconds(10)
+
+    def extraSequencerConnections(urls: String*) =
+      extraSequencerConnectionsWithThreshold(None, urls*)
+
+    def extraSequencerConnectionsWithThreshold(threshold: Option[PositiveInt], urls: String*) =
+      SynchronizerConnector.extraSequencerConnections(
+        urls,
+        threshold,
+        amplificationPatience,
+        SequencerConnectionPoolDelays.default,
+        SubscriptionLivenessLimits.default,
+      )
+
+    "connect to a single sequencer as a validator did before" in {
+      extraSequencerConnections("http://sequencer1:5008").value shouldBe
+        SequencerConnections.single(
+          GrpcSequencerConnection.create("http://sequencer1:5008").value
+        )
+    }
+
+    "connect to several sequencers as a validator connects to the global synchronizer" in {
+      val urls = (1 to 4).map(n => s"http://sequencer$n:5008")
+      val connections = extraSequencerConnections(urls*).value
+      connections.aliasToConnection.forgetNE shouldBe urls.map { url =>
+        val alias = SequencerAlias.tryCreate(url)
+        alias -> GrpcSequencerConnection.create(url, sequencerAlias = alias).value
+      }.toMap
+      connections.sequencerTrustThreshold shouldBe PositiveInt.tryCreate(2)
+      connections.sequencerLivenessMargin shouldBe NonNegativeInt.one
+      connections.submissionRequestAmplification shouldBe SubmissionRequestAmplification(
+        PositiveInt.tryCreate(2),
+        amplificationPatience,
+      )
+    }
+
+    "use a configured threshold" in {
+      val urls = (1 to 4).map(n => s"http://sequencer$n:5008")
+      val connections =
+        extraSequencerConnectionsWithThreshold(Some(PositiveInt.tryCreate(3)), urls*).value
+      connections.sequencerTrustThreshold shouldBe PositiveInt.tryCreate(3)
+      connections.sequencerLivenessMargin shouldBe NonNegativeInt.one
+      connections.submissionRequestAmplification shouldBe SubmissionRequestAmplification(
+        PositiveInt.tryCreate(3),
+        amplificationPatience,
+      )
+    }
+
+    "reject an invalid url" in {
+      extraSequencerConnections("http://sequencer1:5008", "sequencer2") shouldBe a[Left[?, ?]]
     }
   }
 
