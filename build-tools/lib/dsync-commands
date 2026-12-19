@@ -2,57 +2,89 @@
 
 # Commands for dedicated synchronizers (dsyncs)
 
-subcommand_whitelist[add_dsync_config]='Add the shared dsync config to the includes of the cluster config.yaml'
+subcommand_whitelist[dsync_add_to_config]='Add a dsync to the cluster config.yaml'
 
-# Deploying a dsync is enabled by its config: with a dsync in the cluster config, the pulumi operator
-# deploys its dsync and sv-canton stacks. The change only reaches the operator once committed and pushed
-# to the branch the cluster is deployed from, which is left to the caller.
-function subcmd_add_dsync_config() {
-  if [ "$#" -gt 0 ]; then
-    _error "Usage: $SCRIPTNAME add_dsync_config"
+# Adds dsyncs.<dsync> to the cluster config.yaml: four nodes (node1 to node4) that include
+# cluster/configs/shared/dsyncNode.yaml, and migration 1 as the active one, bootstrapped by pulumi. The version defaults to
+# the snapshot version of the current commit (get-snapshot-version), i.e. the artifacts built from it; pass `local` to
+# deploy the local charts instead (not under the pulumi operator).
+# Deploying a dsync is enabled by its config: with a dsync in the cluster config, the pulumi operator deploys its dsync
+# and sv-canton stacks. The change only reaches the operator once committed and pushed to the branch the cluster is
+# deployed from, which is left to the caller.
+function subcmd_dsync_add_to_config() {
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    _error "Usage: $SCRIPTNAME dsync_add_to_config <dsync> [<version>]"
   fi
-  # Not expanded here: the config loader expands environment variables in include paths.
-  local -r dsync_config='$SPLICE_ROOT/cluster/configs/shared/dsync.yaml'
+  local -r dsync="$1"
+  local version="${2-}"
   local config_file
   config_file="$(_cluster_config_file)"
 
-  if grep -qF "$dsync_config" "$config_file"; then
-    _info "$config_file already includes $dsync_config"
-  elif [[ "$(head -n 1 "$config_file")" == '!include('*')'* ]]; then
-    # The cluster configs start with a single `!include(<file>;<file>...)` line, so append to its list.
-    sed -i "1s|)|;${dsync_config})|" "$config_file"
-    _info "Added $dsync_config to the includes of $config_file"
-  else
-    _error "Unexpected first line in $config_file, expected a single !include(...): cannot add $dsync_config"
+  if [ "$(DSYNC="$dsync" yq '.dsyncs[strenv(DSYNC)]' "$config_file")" != "null" ]; then
+    _error "$config_file already has a dsync $dsync"
   fi
+  if [ -z "$version" ]; then
+    version="$(get-snapshot-version)"
+  fi
+
+  # Starting from migration 1, to be different from the 0 of the global synchronizer, to help debugging.
+  # The nodes include dsyncNode.yaml; the config loader expands environment variables in include paths.
+  DSYNC="$dsync" VERSION="$version" NODE_INCLUDE='!include($SPLICE_ROOT/cluster/configs/shared/dsyncNode.yaml)' yq e -i '
+    .dsyncs[strenv(DSYNC)] = {
+      "migration": {
+        "frozenMigrationId": 1,
+        "active": {"id": 1, "version": strenv(VERSION), "bootstrap": true}
+      },
+      "nodes": {"node1": {}, "node2": {}, "node3": {}, "node4": {}}
+    } |
+    .dsyncs[strenv(DSYNC)].migration.active.version style="double" |
+    .dsyncs[strenv(DSYNC)].nodes[] tag = strenv(NODE_INCLUDE)' "$config_file"
+  _info "Added dsync $dsync with version $version to $config_file"
   "${SPLICE_ROOT}/cluster/scripts/resolve-config.sh"
 }
 
-subcommand_whitelist[update_dsync_config]='Update a migration in the migration config of a dsync, like update_config does for the global synchronizer'
+subcommand_whitelist[dsync_update_config]='Update a migration in the migration config of a dsync, like update_config does for the global synchronizer'
 
-# Overrides dsyncs.<dsync>.migration.<migration_type> in the cluster config.yaml. The overrides are merged into the
-# included dsync config, so other fields of the migration (e.g. `bootstrap` of `active`) are kept.
-# E.g. under the pulumi operator, a dsync needs a published version rather than the `local` of the shared dsync.yaml:
-#   update_dsync_config dsync1 active 1 <version>
-function subcmd_update_dsync_config() {
+# Updates dsyncs.<dsync>.migration.<migration_type> in the cluster config.yaml. The given fields are merged into the
+# migration, so its other fields (e.g. `bootstrap` of `active`) are kept.
+# E.g. to deploy the nodes to upgrade to, before scheduling an LSU with dsync_schedule_lsu:
+#   dsync_update_config dsync1 upgrade 2 <version>
+function subcmd_dsync_update_config() {
   if [ "$#" -lt 3 ] || [ "$#" -gt 5 ]; then
-    _error "Usage: $SCRIPTNAME update_dsync_config <dsync> <migration_type> <migration_id> [<version>] [<git_reference>]"
+    _error "Usage: $SCRIPTNAME dsync_update_config <dsync> <migration_type> <migration_id> [<version>] [<git_reference>]"
   fi
   local -r dsync="$1"
   local -r migration_type="$2"
   shift 2
-  _update_cluster_config "$(_migration_config_yaml "$@")" "dsyncs.${dsync}.migration.${migration_type}"
+  _dsync_must_be_in_config "$dsync"
+  local migration_file
+  migration_file="$(mktemp)"
+  _migration_config_yaml "$@" > "$migration_file"
+  DSYNC="$dsync" MIGRATION_TYPE="$migration_type" MIGRATION_FILE="$migration_file" yq e -i '
+    .dsyncs[strenv(DSYNC)].migration[strenv(MIGRATION_TYPE)] *= load(strenv(MIGRATION_FILE))' "$(_cluster_config_file)"
+  rm "$migration_file"
+  "${SPLICE_ROOT}/cluster/scripts/resolve-config.sh"
 }
 
-subcommand_whitelist[wait_for_dsync_bootstrap]='Wait for the bootstrap job of the dsync to complete'
+# Fails unless the cluster config.yaml has the dsync.
+function _dsync_must_be_in_config() {
+  local -r dsync="$1"
+  local config_file
+  config_file="$(_cluster_config_file)"
+  if [ "$(DSYNC="$dsync" yq '.dsyncs[strenv(DSYNC)]' "$config_file")" == "null" ]; then
+    _error "$config_file has no dsync $dsync, add it with dsync_add_to_config"
+  fi
+}
+
+subcommand_whitelist[dsync_wait_for_bootstrap]='Wait for the bootstrap job of the dsync to complete'
 
 # The bootstrap job is installed by the dsync stack of the first node of the dsync, in that node's namespace.
 # Under the pulumi operator the job may not exist yet, so wait for it to appear too.
-function subcmd_wait_for_dsync_bootstrap() {
+function subcmd_dsync_wait_for_bootstrap() {
   _cluster_must_exist
 
   if [ "$#" -gt 1 ]; then
-    _error "Usage: $SCRIPTNAME wait_for_dsync_bootstrap [<timeout_seconds>]"
+    _error "Usage: $SCRIPTNAME dsync_wait_for_bootstrap [<timeout_seconds>]"
   fi
   local -r timeout_seconds="${1:-3600}"
   local -i -r deadline=$(($(date +%s) + timeout_seconds))
@@ -94,4 +126,97 @@ function subcmd_wait_for_dsync_bootstrap() {
     kubectl -n "$ns" logs "job/$name" --all-containers --tail=500 || true
   fi
   exit 1
+}
+
+# A planned logical synchronizer upgrade (LSU) of a dsync, driven by the cluster config.yaml:
+#   dsync_update_config <dsync> upgrade <id> <version>   # deploy the successor nodes
+#   dsync_schedule_lsu <dsync> ...                       # the sync operators upgrade to them
+#   dsync_retire_old_physical_synchronizer <dsync>       # once the traffic state is on the successor
+#   dsync_update_config_to_archive_legacy_migration <dsync>
+
+# Fails unless the yq <condition> holds on dsyncs.<dsync>.migration in the cluster config.yaml, with the <message>.
+function _dsync_migration_must() {
+  local -r dsync="$1"
+  local -r condition="$2"
+  local -r message="$3"
+  _dsync_must_be_in_config "$dsync"
+  if [ "$(DSYNC="$dsync" yq ".dsyncs[strenv(DSYNC)].migration | $condition" "$(_cluster_config_file)")" != "true" ]; then
+    _error "dsync $dsync $message"
+  fi
+}
+
+subcommand_whitelist[dsync_schedule_lsu]='Schedule a planned LSU of a dsync to its upgrade migration in the cluster config.yaml'
+
+# Sets dsyncs.<dsync>.lsu: the sync operators of the dsync upgrade it to the nodes of its `upgrade` migration, whose id
+# is the new serial. The topology freeze offset must cover the time until all sync operators run with the schedule,
+# i.e. until the change is deployed. The protocol version must not be lower than the current one.
+function subcmd_dsync_schedule_lsu() {
+  if [ "$#" -ne 4 ]; then
+    _error "Usage: $SCRIPTNAME dsync_schedule_lsu <dsync> <topology_freeze_offset_seconds> <upgrade_offset_seconds> <protocol_version>"
+  fi
+  local -r dsync="$1"
+  local -r topology_freeze_offset_seconds="$2"
+  local -r upgrade_offset_seconds="$3"
+  local -r protocol_version="$4"
+
+  if [ "$topology_freeze_offset_seconds" -ge "$upgrade_offset_seconds" ]; then
+    _error "The topology freeze offset must be smaller than the upgrade offset"
+  fi
+  _dsync_migration_must "$dsync" '.upgrade != null' \
+    "has no upgrade migration to upgrade to, add it with dsync_update_config first"
+
+  local topology_freeze_time upgrade_time
+  topology_freeze_time="$(_utc_time_in "$topology_freeze_offset_seconds")"
+  upgrade_time="$(_utc_time_in "$upgrade_offset_seconds")"
+  DSYNC="$dsync" FREEZE="$topology_freeze_time" UPGRADE="$upgrade_time" PV="$protocol_version" yq e -i '
+    .dsyncs[strenv(DSYNC)].lsu = {
+      "topologyFreezeTime": strenv(FREEZE),
+      "upgradeTime": strenv(UPGRADE),
+      "protocolVersion": strenv(PV)
+    } |
+    .dsyncs[strenv(DSYNC)].lsu[] style="double"' "$(_cluster_config_file)"
+  "${SPLICE_ROOT}/cluster/scripts/resolve-config.sh"
+  _info "Scheduled the LSU of $dsync: topology freeze at $topology_freeze_time, upgrade at $upgrade_time"
+}
+
+subcommand_whitelist[dsync_retire_old_physical_synchronizer]='Update the cluster config.yaml to retire the old physical synchronizer of a dsync after its LSU, like retire_old_physical_synchronizer'
+
+# The active migration becomes the legacy one, and the upgrade migration the active one; the LSU schedule is dropped.
+# Only run it once the sync operators have moved the traffic state to the successor
+# ("Successfully transferred LSU traffic control state to successor sequencer"): they only do while it is the upgrade.
+# The new active migration is not bootstrapped: the LSU initialized it.
+function subcmd_dsync_retire_old_physical_synchronizer() {
+  if [ "$#" -ne 1 ]; then
+    _error "Usage: $SCRIPTNAME dsync_retire_old_physical_synchronizer <dsync>"
+  fi
+  local -r dsync="$1"
+  _dsync_migration_must "$dsync" '.upgrade != null' "has no upgrade migration to switch to"
+  _dsync_migration_must "$dsync" '.legacy == null' \
+    "still has a legacy migration, archive it first with dsync_update_config_to_archive_legacy_migration"
+
+  # `bootstrap` and `migratingFrom` only exist on the active migration.
+  DSYNC="$dsync" yq e -i '
+    with(.dsyncs[strenv(DSYNC)];
+      .migration.legacy = (.migration.active | del(.bootstrap) | del(.migratingFrom) | del(.releaseReference)) |
+      .migration.active = .migration.upgrade + {"bootstrap": false} |
+      del(.migration.upgrade) |
+      del(.lsu))' "$(_cluster_config_file)"
+  "${SPLICE_ROOT}/cluster/scripts/resolve-config.sh"
+}
+
+subcommand_whitelist[dsync_update_config_to_archive_legacy_migration]='Update the cluster config.yaml to archive the legacy migration of a dsync, like update_config_to_archive_legacy_migration'
+
+# The nodes of an archived migration are taken down, those of a migration missing from the config are left alone.
+function subcmd_dsync_update_config_to_archive_legacy_migration() {
+  if [ "$#" -ne 1 ]; then
+    _error "Usage: $SCRIPTNAME dsync_update_config_to_archive_legacy_migration <dsync>"
+  fi
+  local -r dsync="$1"
+  _dsync_migration_must "$dsync" '.legacy != null' "has no legacy migration to archive"
+
+  DSYNC="$dsync" yq e -i '
+    with(.dsyncs[strenv(DSYNC)].migration;
+      .archived += [.legacy] |
+      del(.legacy))' "$(_cluster_config_file)"
+  "${SPLICE_ROOT}/cluster/scripts/resolve-config.sh"
 }

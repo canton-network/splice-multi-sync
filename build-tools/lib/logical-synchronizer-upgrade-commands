@@ -12,18 +12,20 @@ function subcmd_vote_for_lsu() {
     _error "Usage: $SCRIPTNAME vote_for_lsu <topology_freeze_offset_seconds> <upgrade_offset_seconds> <next_physical_synchronizer_serial> <new_protocol_version>"
   fi
 
-  local now_epoch="$(date +%s)"
-  local topology_freeze_epoch="$((now_epoch + topology_freeze_offset_seconds))"
-  local upgrade_epoch="$((now_epoch + upgrade_offset_seconds))"
-  # Format as ISO8601 UTC datetimes
-  local datetime_format="+%Y-%m-%dT%H:%M:%SZ"
-  local topology_freeze_time="$(date --utc --date "@${topology_freeze_epoch}" "$datetime_format")"
-  local upgrade_time="$(date --utc --date "@${upgrade_epoch}" "$datetime_format")"
+  local topology_freeze_time upgrade_time
+  topology_freeze_time="$(_utc_time_in "$topology_freeze_offset_seconds")"
+  upgrade_time="$(_utc_time_in "$upgrade_offset_seconds")"
 
   "${SPLICE_ROOT}/cluster/scripts/vote-for-lsu.sh" \
     "${topology_freeze_time}" "${upgrade_time}" \
     "${next_physical_synchronizer_serial}" \
     "${new_protocol_version}"
+}
+
+# The time <offset_seconds> from now, as an ISO 8601 UTC timestamp (e.g. 2027-01-10T10:00:00Z)
+function _utc_time_in() {
+  local -r offset_seconds="$1"
+  date --utc --date "@$(($(date +%s) + offset_seconds))" "+%Y-%m-%dT%H:%M:%SZ"
 }
 
 subcommand_whitelist[retire_old_physical_synchronizer]='Update the cluster config.yaml to retire the old physical synchronizer'
