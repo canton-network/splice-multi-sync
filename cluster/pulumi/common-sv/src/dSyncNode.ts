@@ -5,6 +5,7 @@ import {
   DecentralizedSynchronizerMigrationConfig,
   defaultActiveMigration,
   EnvVarConfigSchema,
+  GitReferenceSchema,
   K8sResourceSchema,
   SynchronizerMigrationSchema,
 } from '@canton-network/splice-pulumi-common';
@@ -60,6 +61,12 @@ export const DSyncSchema = z
     migration: DSyncMigrationSchema,
     lsu: DSyncLsuSchema.optional(),
     nodes: z.record(z.string(), DsyncNodeConfigSchema).default({}),
+    // Under the pulumi operator: the git reference that the dsync stacks of the dsync's nodes, and the sv-canton stacks
+    // of its migrations without their own `releaseReference`, follow instead of the main reference (that of the
+    // global synchronizer's active migration). The stack CRs are still created from the main reference, so the set of
+    // migrations must be the same on both. E.g. lets a cluster test change the dsync without waiting for the stacks
+    // on the main reference.
+    releaseReference: GitReferenceSchema.optional(),
   })
   .refine(dsync => !dsync.lsu || dsync.migration.upgrade, {
     message: 'lsu requires migration.upgrade, the nodes to upgrade to',
@@ -71,6 +78,7 @@ export const DSyncSchema = z
       migrationConfig,
       bootstrapActiveMigration: dsync.migration.active.bootstrap,
       lsu: dsync.lsu,
+      releaseReference: dsync.releaseReference,
       nodes: Object.fromEntries(
         Object.entries(dsync.nodes).map(([nodeName, nodeConfig]) => [
           nodeName,

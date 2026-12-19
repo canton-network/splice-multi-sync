@@ -66,6 +66,28 @@ function subcmd_dsync_update_config() {
   "${SPLICE_ROOT}/cluster/scripts/resolve-config.sh"
 }
 
+subcommand_whitelist[dsync_set_release_reference]='Set the git reference that the stacks of a dsync follow under the pulumi operator'
+
+# Sets dsyncs.<dsync>.releaseReference in the cluster config.yaml, like set_operator_deployment_reference does for the
+# deployment stack: the dsync stacks of the dsync, and its sv-canton stacks without their own releaseReference, follow
+# <git_reference> (e.g. refs/heads/<branch>) instead of the main reference. The stack CRs are created from the main
+# reference, so changes to the set of migrations of the dsync must be pushed to both.
+function subcmd_dsync_set_release_reference() {
+  if [ "$#" -ne 2 ]; then
+    _error "Usage: $SCRIPTNAME dsync_set_release_reference <dsync> <git_reference>"
+  fi
+  local -r dsync="$1"
+  local -r git_reference="$2"
+  _dsync_must_be_in_config "$dsync"
+  local reference_file
+  reference_file="$(mktemp)"
+  _get_flux_reference_config "$git_reference" "" > "$reference_file"
+  DSYNC="$dsync" REFERENCE_FILE="$reference_file" yq e -i '
+    .dsyncs[strenv(DSYNC)].releaseReference = load(strenv(REFERENCE_FILE))' "$(_cluster_config_file)"
+  rm "$reference_file"
+  "${SPLICE_ROOT}/cluster/scripts/resolve-config.sh"
+}
+
 # Fails unless the cluster config.yaml has the dsync.
 function _dsync_must_be_in_config() {
   local -r dsync="$1"
