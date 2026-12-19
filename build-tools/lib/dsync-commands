@@ -150,6 +150,30 @@ function subcmd_dsync_wait_for_bootstrap() {
   exit 1
 }
 
+subcommand_whitelist[dsync_ping]='Run the ping test of a dsync, from a local console'
+
+# Runs build-tools/ping-dsync.sc in a local console with port forwarding to the participants (bootstrap-dsync.py --ping):
+# pings every participant from the first one, once all are connected to the physical synchronizer with the given serial
+# (by default the active migration id). E.g. after an LSU to migration 2, before retiring the old physical synchronizer:
+#   dsync_ping <dsync> 2
+# Passing then also shows that every sync operator moved the traffic state to the successor, as required before
+# dsync_retire_old_physical_synchronizer: a successor sequencer does not process anything after the upgrade time until
+# it has the traffic state, and each participant is connected to the sequencer of its own node only.
+function subcmd_dsync_ping() {
+  _cluster_must_exist
+
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    _error "Usage: $SCRIPTNAME dsync_ping <dsync> [<serial>]"
+  fi
+  local -r dsync="$1"
+  _dsync_must_be_in_config "$dsync"
+  local serial="${2-}"
+  if [ -z "$serial" ]; then
+    serial="$(DSYNC="$dsync" yq '.dsyncs[strenv(DSYNC)].migration.active.id' "$(_cluster_config_file)")"
+  fi
+  "$SPLICE_ROOT/build-tools/bootstrap-dsync.py" --dsync-name "$dsync" --serial-id "$serial" --ping
+}
+
 # A planned logical synchronizer upgrade (LSU) of a dsync, driven by the cluster config.yaml:
 #   dsync_update_config <dsync> upgrade <id> <version>   # deploy the successor nodes
 #   dsync_schedule_lsu <dsync> ...                       # the sync operators upgrade to them
