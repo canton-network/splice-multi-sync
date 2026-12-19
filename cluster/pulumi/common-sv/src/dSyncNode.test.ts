@@ -81,4 +81,28 @@ describe('dsync config', () => {
     expect(result.error).toBeUndefined();
     expect(result.data?.migrationConfig.runningMigrations().map(m => m.id)).toEqual([3, 2, 1]);
   });
+
+  test('a release reference for the dsync', async () => {
+    const releaseReference = {
+      repoUrl: 'https://github.com/DACH-NY/canton-network-internal',
+      gitReference: 'refs/heads/build/scratchneta-lsu-dsync',
+      pulumiBaseDir: 'splice/cluster/pulumi',
+      pulumiStacksDir: 'cluster/stacks/scratchnets',
+      deploymentDir: 'cluster/deployment',
+      spliceRoot: 'splice',
+    };
+    const result = await parse({ migration, releaseReference });
+    expect(result.error).toBeUndefined();
+    expect(result.data?.releaseReference).toEqual(releaseReference);
+    expect((await parse({ migration })).data?.releaseReference).toBeUndefined();
+  });
+
+  test('an incomplete release reference is rejected', async () => {
+    const result = await parse({
+      migration,
+      releaseReference: { gitReference: 'refs/heads/main' },
+    });
+    expect(result.error?.issues.every(i => i.path[0] === 'releaseReference')).toBe(true);
+    expect(result.success).toBe(false);
+  });
 });

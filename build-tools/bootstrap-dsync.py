@@ -23,11 +23,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dsync-name", required=True, help="The name of the dedicated sync to bootstrap.")
     parser.add_argument("--serial-id", type=int, required=True, help="The serial ID of the nodes of the dSync to be bootstrapped, which becomes the serial of its physical synchronizer")
     parser.add_argument("--console-only", action="store_true", help="If set, only the canton console will be started in interactive mode, without running the bootstrap script.")
+    parser.add_argument("--ping", action="store_true", help="Run the ping test of the bootstrapped dSync (ping-dsync.sc) instead of the bootstrap script: pings all participants from the first one, once all are connected to the physical synchronizer with the serial ID. Only needs the participants.")
     return parser.parse_args()
 
 class NodePods(NamedTuple):
-    sequencer: client.V1Pod
-    mediator: client.V1Pod
+    # None if not needed, see --ping
+    sequencer: client.V1Pod | None
+    mediator: client.V1Pod | None
     participant: client.V1Pod
 
 def wait_for_pod_to_be_running(pod: Any, namespace: str) -> None:
@@ -42,6 +44,14 @@ def wait_for_pod_to_be_running(pod: Any, namespace: str) -> None:
         time.sleep(5)
         if time.time() - start_time > 600:
             raise TimeoutError(f"Timed out waiting for pod '{pod.metadata.name}' in namespace '{namespace}' to be running.")
+
+def wait_and_get_participant_pod(node_namespace: str) -> NodePods:
+    participants = client.CoreV1Api().list_namespaced_pod(namespace=node_namespace, label_selector="app=participant")
+    if len(participants.items) != 1:
+        raise RuntimeError(f"Expected a single participant pod for node '{node_namespace}', found {len(participants.items)}")
+    participant = participants.items[0]
+    wait_for_pod_to_be_running(participant, node_namespace)
+    return NodePods(sequencer=None, mediator=None, participant=participant)
 
 def wait_and_get_node_pods(node_namespace: str, serial_id: int) -> NodePods:
     api_instance = client.CoreV1Api()
@@ -84,23 +94,24 @@ def setup_port_forwarding(pods: list[NodePods]) -> list[subprocess.Popen[bytes]]
         local_participant_ledger_api = 11005 + (idx+1) * 100
         pod_participant_ledger_api = 5001
 
-        mediator_process = subprocess.Popen(
-            ["kubectl", "port-forward", f"pod/{node_pods.mediator.metadata.name}", f"{local_mediator_admin_api}:{pod_mediator_admin_api}", "-n", node_pods.mediator.metadata.namespace],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            preexec_fn=os.setsid
-        )
-        processes.append(mediator_process)
-        logging.info(f"Port forwarding set up for mediator pod '{node_pods.mediator.metadata.name}' on port {local_mediator_admin_api} (admin API)")
+        if node_pods.mediator is not None and node_pods.sequencer is not None:
+            mediator_process = subprocess.Popen(
+                ["kubectl", "port-forward", f"pod/{node_pods.mediator.metadata.name}", f"{local_mediator_admin_api}:{pod_mediator_admin_api}", "-n", node_pods.mediator.metadata.namespace],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                preexec_fn=os.setsid
+            )
+            processes.append(mediator_process)
+            logging.info(f"Port forwarding set up for mediator pod '{node_pods.mediator.metadata.name}' on port {local_mediator_admin_api} (admin API)")
 
-        sequencer_process = subprocess.Popen(
-            ["kubectl", "port-forward", f"pod/{node_pods.sequencer.metadata.name}", f"{local_sequencer_public_api}:{pod_sequencer_public_api}", f"{local_sequencer_admin_api}:{pod_sequencer_admin_api}", "-n", node_pods.sequencer.metadata.namespace],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            preexec_fn=os.setsid
-        )
-        processes.append(sequencer_process)
-        logging.info(f"Port forwarding set up for sequencer pod '{node_pods.sequencer.metadata.name}' on ports {local_sequencer_public_api} (public API) and {local_sequencer_admin_api} (admin API)")
+            sequencer_process = subprocess.Popen(
+                ["kubectl", "port-forward", f"pod/{node_pods.sequencer.metadata.name}", f"{local_sequencer_public_api}:{pod_sequencer_public_api}", f"{local_sequencer_admin_api}:{pod_sequencer_admin_api}", "-n", node_pods.sequencer.metadata.namespace],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                preexec_fn=os.setsid
+            )
+            processes.append(sequencer_process)
+            logging.info(f"Port forwarding set up for sequencer pod '{node_pods.sequencer.metadata.name}' on ports {local_sequencer_public_api} (public API) and {local_sequencer_admin_api} (admin API)")
 
         participant_process = subprocess.Popen(
             ["kubectl", "port-forward", f"pod/{node_pods.participant.metadata.name}", f"{local_participant_admin_api}:{pod_participant_admin_api}", f"{local_participant_ledger_api}:{pod_participant_ledger_api}", "-n", node_pods.participant.metadata.namespace],
@@ -152,9 +163,9 @@ def get_participant_admin_api_tokens(pods: list[NodePods]) -> dict[str, str]:
         logging.info(f"Got admin API token for participant pod '{pod.metadata.name}' (client ID '{creds['client-id']}')")
     return tokens
 
-def start_canton(console_only: bool = False, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
+def start_canton(console_only: bool = False, ping: bool = False, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
     config_file = os.path.join(os.path.dirname(__file__), "local-dsync.conf")
-    bootstrap_file = os.path.join(os.path.dirname(__file__), "bootstrap-dsync.sc")
+    bootstrap_file = os.path.join(os.path.dirname(__file__), "ping-dsync.sc" if ping else "bootstrap-dsync.sc")
     return subprocess.run(
         ["canton"] + (["run"] if not console_only else []) + ["--no-tty", "-v", "-c", config_file] + ([] if console_only else [bootstrap_file]),
         stdout=sys.stdout,
@@ -173,7 +184,12 @@ def main(args: argparse.Namespace) -> int:
     if len(node_namespaces) != 4:
         raise RuntimeError(f"Expected exactly 4 namespaces for dsync '{args.dsync_name}', but found {len(node_namespaces)}: {node_namespaces}")
 
-    pods = [wait_and_get_node_pods(node_namespace, args.serial_id) for node_namespace in node_namespaces]
+    # Sorted, as the i-th node by name is node i of bootstrap-dsync.sc.
+    node_namespaces.sort()
+    if args.ping:
+        pods = [wait_and_get_participant_pod(node_namespace) for node_namespace in node_namespaces]
+    else:
+        pods = [wait_and_get_node_pods(node_namespace, args.serial_id) for node_namespace in node_namespaces]
     admin_api_tokens = get_participant_admin_api_tokens(pods)
     processes = setup_port_forwarding(pods)
 
@@ -181,9 +197,10 @@ def main(args: argparse.Namespace) -> int:
     try:
         result = start_canton(
             console_only=args.console_only,
+            ping=args.ping,
             extra_env={**admin_api_tokens, "DSYNC_SERIAL": str(args.serial_id)},
         )
-        logging.info("Canton bootstrap exited with code %s.", result.returncode)
+        logging.info("Canton exited with code %s.", result.returncode)
         return result.returncode
     finally:
         for process in processes:
